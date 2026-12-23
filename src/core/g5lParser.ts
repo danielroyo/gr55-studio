@@ -1,0 +1,232 @@
+import {
+  encodeDelayTime3,
+  encodeNibblePair,
+  fixPatchChecksums,
+  GR55_PATCH_SIZE,
+  ui100ToMidi127,
+  uiPanToMidi127,
+} from './sysex';
+import { GR55Patch, patchFromRawSyx, ROUTE_TO_BYTE } from './patchModel';
+
+/**
+ * Exact byte copy table from GR-55FloorBoard sysxWriter.cpp (lines 263-294)
+ * translating a .g5l patch chunk (starting at offset `a`) into a 1333-byte GR-55 .syx patch buffer.
+ */
+const G5L_TO_SYX_SLICES: Array<[g5lOffset: number, syxOffset: number, length: number]> = [
+  [0, 11, 128],     // address 00
+  [128, 152, 114],  // address 01
+  [250, 266, 14],   // address 01 (tail)
+  [264, 293, 78],   // address 02
+  [350, 384, 128],  // address 03
+  [478, 525, 114],  // address 04
+  [606, 666, 18],   // address 05
+  [640, 697, 30],   // address 06
+  [678, 740, 125],  // address 07
+  [811, 878, 128],  // address 10
+  [939, 1019, 86],  // address 11
+  [1033, 1118, 35], // address 20
+  [1072, 1166, 35], // address 21
+  [1115, 1214, 52], // address 30
+  [1171, 1279, 52], // address 31
+];
+
+export interface ParsedPatchFile {
+  format: 'g5l' | 'syx';
+  fileName: string;
+  patches: GR55Patch[];
+}
+
+function readAscii(bytes: Uint8Array, offset: number, length: number): string {
+  let s = '';
+  for (let i = 0; i < length; i++) {
+    const c = bytes[offset + i] ?? 0x20;
+    s += c >= 0x20 && c <= 0x7e ? String.fromCharCode(c) : ' ';
+  }
+  return s.trim();
+}
+
+/**
+ * Parse a GR-55 .g5l (Roland Librarian) or .syx (1333-byte) file into GR55Patch objects.
+ */
+export function parsePatchFile(
+  fileBytes: Uint8Array,
+  defaultSyxTemplate: Uint8Array,
+  fileName: string
+): ParsedPatchFile {
+  const lower = fileName.toLowerCase();
+
+  if (
+    fileBytes.length === GR55_PATCH_SIZE ||
+    (lower.endsWith('.syx') && fileBytes[0] === 0xf0 && fileBytes[1] === 0x41)
+  ) {
+    const patch = patchFromRawSyx(fileBytes, `imp-syx-${Date.now()}`, 'IMP 01');
+    return { format: 'syx', fileName, patches: [patch] };
+  }
+
+  if (fileBytes.length >= 176) {
+    const patchCount = ((fileBytes[34] ?? 0) << 8) + (fileBytes[35] ?? 0);
+    const count = patchCount > 0 && patchCount < 500 ? patchCount : 1;
+    const patches: GR55Patch[] = [];
+
+    let mStep = 162;
+    for (let h = 0; h < count; h++) {
+      const a = mStep + 10;
+      if (a + 1223 > fileBytes.length) break;
+
+      const syxBuf = new Uint8Array(defaultSyxTemplate);
+      for (const [srcOff, dstOff, len] of G5L_TO_SYX_SLICES) {
+        syxBuf.set(fileBytes.subarray(a + srcOff, a + srcOff + len), dstOff);
+      }
+      const fixed = fixPatchChecksums(syxBuf);
+      const bankLabel = `IMP ${String(h + 1).padStart(2, '0')}`;
+      const patch = patchFromRawSyx(fixed, `imp-${Date.now()}-${h}`, bankLabel);
+      if (!patch.name || patch.name === 'Init Patch') {
+        const directName = readAscii(fileBytes, a + 1, 16);
+        if (directName) patch.name = directName;
+      }
+      patches.push(patch);
+
+      const chunkSize = ((fileBytes[mStep] ?? 0) << 8) + (fileBytes[mStep + 1] ?? 0);
+      if (chunkSize === 0) break;
+      mStep += 4 + chunkSize;
+    }
+
+    if (patches.length > 0) {
+      return { format: 'g5l', fileName, patches };
+    }
+  }
+
+  throw new Error(`Unsupported or corrupted file: ${fileName} (${fileBytes.length} bytes)`);
+}
+
+/**
+ * Serialize a GR55Patch back to a downloadable/sendable 1333-byte .syx file.
+ */
+export function exportPatchToSyx(patch: GR55Patch, defaultSyxTemplate: Uint8Array): Uint8Array {
+  const buf = new Uint8Array(patch.rawSyx ?? defaultSyxTemplate);
+
+  // Patch name at 00 01..10 (byte offset 12..27)
+  const paddedName = patch.name.padEnd(16, ' ').slice(0, 16);
+  for (let i = 0; i < 16; i++) {
+    buf[12 + i] = paddedName.charCodeAt(i) & 0x7f;
+  }
+
+  // LSB 02 -> dataStart 293
+  buf[293 + 0x2c] = patch.structure === 2 ? 1 : 0;
+  buf[293 + 0x2d] = ROUTE_TO_BYTE[patch.modeling.route];
+  buf[293 + 0x2e] = ROUTE_TO_BYTE[patch.normalPuRoute];
+  const [lvlMsb, lvlLsb] = encodeNibblePair(patch.patchLevel);
+  buf[293 + 0x30] = lvlMsb;
+  buf[293 + 0x31] = lvlLsb;
+  buf[293 + 0x32] = patch.normalPuEnabled ? 0 : 1; // inverted
+  buf[293 + 0x33] = patch.normalPuLevel & 0x7f;
+
+  // Sends (bypass)
+  buf[293 + 0x3e] = (patch.chorus.sendBypass ?? 0) & 0x7f;
+  buf[293 + 0x3f] = (patch.delay.sendBypass ?? 0) & 0x7f;
+  buf[293 + 0x40] = (patch.reverb.sendBypass ?? 0) & 0x7f;
+
+  // MFX (LSB 03 -> dataStart 384)
+  buf[384 + 0x00] = (patch.chorus.sendMfx ?? 0) & 0x7f;
+  buf[384 + 0x01] = (patch.delay.sendMfx ?? 0) & 0x7f;
+  buf[384 + 0x02] = (patch.reverb.sendMfx ?? 0) & 0x7f;
+  buf[384 + 0x04] = patch.mfx.enabled ? 1 : 0;
+  buf[384 + 0x05] = patch.mfx.type & 0x7f;
+  buf[384 + 0x06] = patch.mfx.level & 0x7f;
+
+  // Chorus / Delay / Reverb / EQ (LSB 06 -> dataStart 697)
+  buf[697 + 0x00] = patch.chorus.enabled ? 1 : 0;
+  buf[697 + 0x01] = patch.chorus.type & 0x7f;
+  buf[697 + 0x02] = patch.chorus.param1 & 0x7f;
+  buf[697 + 0x03] = patch.chorus.param2 & 0x7f;
+  buf[697 + 0x04] = patch.chorus.level & 0x7f;
+  buf[697 + 0x05] = patch.delay.enabled ? 1 : 0;
+  buf[697 + 0x06] = patch.delay.type & 0x7f;
+  const [dt0, dt1, dt2] = encodeDelayTime3(patch.delay.param1);
+  buf[697 + 0x07] = dt0;
+  buf[697 + 0x08] = dt1;
+  buf[697 + 0x09] = dt2;
+  buf[697 + 0x0a] = patch.delay.param2 & 0x7f;
+  buf[697 + 0x0b] = patch.delay.level & 0x7f;
+  buf[697 + 0x0c] = patch.reverb.enabled ? 1 : 0;
+  buf[697 + 0x0d] = patch.reverb.type & 0x7f;
+  buf[697 + 0x0e] = patch.reverb.param1 & 0x7f;
+  buf[697 + 0x0f] = patch.reverb.param2 & 0x7f;
+  buf[697 + 0x10] = patch.reverb.level & 0x7f;
+  buf[697 + 0x11] = patch.eq.enabled ? 1 : 0;
+  buf[697 + 0x12] = patch.eq.lowCut & 0x7f;
+  buf[697 + 0x13] = (patch.eq.lowGain + 20) & 0x7f;
+  buf[697 + 0x14] = patch.eq.lowMidFreq & 0x7f;
+  buf[697 + 0x15] = patch.eq.lowMidQ & 0x7f;
+  buf[697 + 0x16] = (patch.eq.lowMidGain + 20) & 0x7f;
+  buf[697 + 0x17] = patch.eq.highMidFreq & 0x7f;
+  buf[697 + 0x18] = patch.eq.highMidQ & 0x7f;
+  buf[697 + 0x19] = (patch.eq.highMidGain + 20) & 0x7f;
+  buf[697 + 0x1a] = patch.eq.highCut & 0x7f;
+  buf[697 + 0x1b] = (patch.eq.highGain + 20) & 0x7f;
+  buf[697 + 0x1c] = (patch.eq.level + 20) & 0x7f;
+  buf[697 + 0x1d] = patch.eq.character & 0x7f;
+
+  // AMP / MOD / NS (LSB 07 -> dataStart 740)
+  buf[740 + 0x00] = patch.amp.enabled ? 1 : 0;
+  buf[740 + 0x01] = patch.amp.type & 0x7f;
+  buf[740 + 0x02] = patch.amp.gain & 0x7f;
+  buf[740 + 0x03] = patch.amp.level & 0x7f;
+  buf[740 + 0x04] = patch.amp.gainSw & 0x7f;
+  buf[740 + 0x05] = patch.amp.solo ? 1 : 0;
+  buf[740 + 0x06] = patch.amp.soloLevel & 0x7f;
+  buf[740 + 0x07] = patch.amp.bass & 0x7f;
+  buf[740 + 0x08] = patch.amp.middle & 0x7f;
+  buf[740 + 0x09] = patch.amp.treble & 0x7f;
+  buf[740 + 0x0a] = patch.amp.presence & 0x7f;
+  buf[740 + 0x0b] = patch.amp.bright ? 1 : 0;
+  buf[740 + 0x0c] = patch.amp.cabinet & 0x7f;
+  buf[740 + 0x0d] = patch.amp.micType & 0x7f;
+  buf[740 + 0x11] = (patch.chorus.sendMod ?? 0) & 0x7f;
+  buf[740 + 0x12] = (patch.delay.sendMod ?? 0) & 0x7f;
+  buf[740 + 0x13] = (patch.reverb.sendMod ?? 0) & 0x7f;
+  buf[740 + 0x15] = patch.mod.enabled ? 1 : 0;
+  buf[740 + 0x16] = patch.mod.type & 0x7f;
+  buf[740 + 0x17] = patch.mod.level & 0x7f;
+  buf[740 + 0x5a] = patch.mod.ns.enabled ? 1 : 0;
+  buf[740 + 0x5b] = patch.mod.ns.threshold & 0x7f;
+  buf[740 + 0x5c] = patch.mod.ns.release & 0x7f;
+
+  // Modeling (LSB 10 -> dataStart 878)
+  buf[878 + 0x00] = patch.modeling.category & 0x7f;
+  buf[878 + 0x01] = patch.modeling.type & 0x7f;
+  buf[878 + 0x09] = patch.modeling.level & 0x7f;
+  buf[878 + 0x0a] = patch.modeling.enabled ? 0 : 1; // inverted
+
+  // PCM 1 (LSB 20 -> dataStart 1118)
+  buf[1118 + 0x01] = Math.floor(patch.pcm1.toneIndex / 128) & 0x7f;
+  buf[1118 + 0x02] = patch.pcm1.toneIndex % 128;
+  buf[1118 + 0x03] = patch.pcm1.enabled ? 0 : 1;
+  buf[1118 + 0x04] = ui100ToMidi127(patch.pcm1.level);
+  buf[1118 + 0x05] = (0x40 + patch.pcm1.octave) & 0x7f;
+  buf[1118 + 0x09] = uiPanToMidi127(patch.pcm1.pan);
+  buf[1118 + 0x16] = ROUTE_TO_BYTE[patch.pcm1.route];
+
+  // PCM 2 (LSB 21 -> dataStart 1166)
+  buf[1166 + 0x01] = Math.floor(patch.pcm2.toneIndex / 128) & 0x7f;
+  buf[1166 + 0x02] = patch.pcm2.toneIndex % 128;
+  buf[1166 + 0x03] = patch.pcm2.enabled ? 0 : 1;
+  buf[1166 + 0x04] = ui100ToMidi127(patch.pcm2.level);
+  buf[1166 + 0x05] = (0x40 + patch.pcm2.octave) & 0x7f;
+  buf[1166 + 0x09] = uiPanToMidi127(patch.pcm2.pan);
+  buf[1166 + 0x16] = ROUTE_TO_BYTE[patch.pcm2.route];
+
+  return fixPatchChecksums(buf);
+}
+
+export function downloadBytes(bytes: Uint8Array, fileName: string): void {
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+    type: 'application/octet-stream',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}

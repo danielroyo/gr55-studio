@@ -1,0 +1,497 @@
+import {
+  buildCurrentPatchRequest,
+  buildPatchChangeMessage,
+  buildPatchNameRequest,
+  buildPresetChangeMessage,
+  buildSystem2Dt1Message,
+  buildSystemBlockRq1,
+  buildTempDt1Message,
+  buildTempPatchRequest,
+  CurrentPatchSlotReply,
+  formatHex,
+  GR55_FLASH_COMMIT_CMD,
+  GR55_IDENTITY_REQUEST,
+  parseCurrentPatchReply,
+  parseIncomingDt1,
+  parseIncomingNameReply,
+  retargetSyxToUserSlot,
+} from './sysex';
+import { SYSTEM_BLOCK_SIZES } from './systemModel';
+import { writeSyxByte } from './patchModel';
+
+export interface MidiConnectionState {
+  supported: boolean;
+  connected: boolean;
+  inputName: string | null;
+  outputName: string | null;
+  syncing: boolean;
+  scanningNames: boolean;
+  scanProgress: number; // 0..100
+  error: string | null;
+  lastLog: string | null;
+}
+
+export interface MidiCallbacks {
+  onStatusChange?: (state: MidiConnectionState) => void;
+  onPatchReceived?: (rawSyx: Uint8Array, silent: boolean) => void;
+  onCurrentPatchSlotReceived?: (slot: CurrentPatchSlotReply) => void;
+  onPatchNameReceived?: (userIndex: number, name: string) => void;
+  onParameterReceived?: (lsb: number, offset: number, data: Uint8Array) => void;
+  onSystemFrameReceived?: (lsb: number, offset: number, data: Uint8Array) => void;
+  onExternalPatchChange?: (programNumber: number) => void;
+}
+
+class GR55WebMidi {
+  private access: MIDIAccess | null = null;
+  private input: MIDIInput | null = null;
+  private output: MIDIOutput | null = null;
+  private callbacks: MidiCallbacks = {};
+  private templateSyx: Uint8Array = new Uint8Array(1333);
+
+  private syncing = false;
+  private syncSilent = false;
+  private syncBuffer: Uint8Array | null = null;
+  private syncTimer: number | null = null;
+  private scanTimer: number | null = null;
+  private gkScanTimer: number | null = null;
+  private extPcTimer: number | null = null;
+  private scanningNames = false;
+  private scanProgress = 0;
+  private lastLog: string | null = null;
+
+  public setCallbacks(cb: MidiCallbacks): void {
+    this.callbacks = cb;
+  }
+
+  public setTemplateSyx(buf: Uint8Array): void {
+    if (buf.length >= 1333) {
+      this.templateSyx = new Uint8Array(buf);
+    }
+  }
+
+  public isSupported(): boolean {
+    return typeof navigator !== 'undefined' && typeof navigator.requestMIDIAccess === 'function';
+  }
+
+  public getState(): MidiConnectionState {
+    return {
+      supported: this.isSupported(),
+      connected: Boolean(this.output),
+      inputName: this.input?.name ?? null,
+      outputName: this.output?.name ?? null,
+      syncing: this.syncing,
+      scanningNames: this.scanningNames,
+      scanProgress: this.scanProgress,
+      error: null,
+      lastLog: this.lastLog,
+    };
+  }
+
+  private log(dir: 'TX' | 'RX', bytes: Uint8Array): void {
+    this.lastLog = `${dir}: ${formatHex(bytes, 14)}${bytes.length > 14 ? ' …' : ''}`;
+    this.emit();
+  }
+
+  public async connect(): Promise<MidiConnectionState> {
+    if (!this.isSupported()) {
+      const s: MidiConnectionState = {
+        ...this.getState(),
+        supported: false,
+        connected: false,
+        error: 'Web MIDI API not available (use Chrome or Edge).',
+      };
+      this.callbacks.onStatusChange?.(s);
+      return s;
+    }
+
+    try {
+      this.access = await navigator.requestMIDIAccess({ sysex: true });
+      const inputs = Array.from(this.access.inputs.values());
+      const outputs = Array.from(this.access.outputs.values());
+
+      this.input = inputs.find((p) => p.name?.toUpperCase().includes('GR-55')) ?? inputs[0] ?? null;
+      this.output = outputs.find((p) => p.name?.toUpperCase().includes('GR-55')) ?? outputs[0] ?? null;
+
+      if (this.input) {
+        this.input.onmidimessage = this.handleIncomingMidi;
+      }
+
+      this.access.onstatechange = () => {
+        this.emit();
+      };
+
+      if (this.output) {
+        this.output.send(GR55_IDENTITY_REQUEST);
+        this.log('TX', GR55_IDENTITY_REQUEST);
+        // Query active slot, temp patch, lightweight System core, then scan 297 names
+        window.setTimeout(() => this.requestCurrentPatchSlot(), 150);
+        window.setTimeout(() => this.requestCurrentPatch(false), 320);
+        window.setTimeout(() => this.requestSystemCore(), 700);
+        window.setTimeout(() => this.scanUserPatchNames(297), 1100);
+      }
+
+      const s: MidiConnectionState = {
+        ...this.getState(),
+        error: this.output ? null : 'No MIDI output device found. Connect GR-55 via USB.',
+      };
+      this.callbacks.onStatusChange?.(s);
+      return s;
+    } catch (err) {
+      const s: MidiConnectionState = {
+        ...this.getState(),
+        connected: false,
+        error: err instanceof Error ? err.message : 'MIDI permission denied.',
+      };
+      this.callbacks.onStatusChange?.(s);
+      return s;
+    }
+  }
+
+  public disconnect(): void {
+    this.stopNameScan();
+    this.stopGkSetScan();
+    if (this.input) {
+      this.input.onmidimessage = null;
+    }
+    this.input = null;
+    this.output = null;
+    this.syncing = false;
+    this.syncBuffer = null;
+    this.emit();
+  }
+
+  public stopGkSetScan(): void {
+    if (this.gkScanTimer !== null) {
+      window.clearInterval(this.gkScanTimer);
+      this.gkScanTimer = null;
+    }
+  }
+
+  public requestSystemBlock(lsb: number): void {
+    if (!this.output) return;
+    const size = SYSTEM_BLOCK_SIZES[lsb];
+    if (!size) return;
+    try {
+      const req = buildSystemBlockRq1(lsb, 0x00, size);
+      this.output.send(req);
+    } catch {
+      // ignore
+    }
+  }
+
+  public requestSystemCore(): void {
+    if (!this.output) return;
+    const blocks = [0x00, 0x02, 0x03];
+    blocks.forEach((lsb, i) => {
+      window.setTimeout(() => this.requestSystemBlock(lsb), i * 40);
+    });
+  }
+
+  public requestGkSetsAsync(priorityIndex = 0): void {
+    if (!this.output) return;
+    this.stopGkSetScan();
+    const safePriority = Math.max(0, Math.min(9, priorityIndex));
+    const order = [safePriority, ...Array.from({ length: 10 }, (_, i) => i).filter((i) => i !== safePriority)];
+    // Fetch priority slot immediately for instant UI response
+    this.requestSystemBlock(0x04 + order[0]);
+    let pos = 1;
+    this.gkScanTimer = window.setInterval(() => {
+      if (!this.output || pos >= order.length) {
+        this.stopGkSetScan();
+        return;
+      }
+      this.requestSystemBlock(0x04 + order[pos]);
+      pos++;
+    }, 45);
+  }
+
+  public stopNameScan(): void {
+    if (this.scanTimer !== null) {
+      window.clearInterval(this.scanTimer);
+      this.scanTimer = null;
+    }
+    this.scanningNames = false;
+    this.scanProgress = 0;
+  }
+
+  public scanUserPatchNames(totalCount = 297): void {
+    if (!this.output) return;
+    this.stopNameScan();
+    this.scanningNames = true;
+    this.scanProgress = 0;
+    this.emit();
+
+    let idx = 0;
+    this.scanTimer = window.setInterval(() => {
+      if (!this.output || idx >= totalCount) {
+        this.stopNameScan();
+        this.lastLog = `RX: Loaded ${totalCount} User patch names`;
+        this.emit();
+        return;
+      }
+      try {
+        this.output.send(buildPatchNameRequest(idx));
+      } catch {
+        this.stopNameScan();
+        this.emit();
+        return;
+      }
+      idx++;
+      this.scanProgress = Math.round((idx / totalCount) * 100);
+      if (idx % 12 === 0 || idx === totalCount) {
+        this.emit();
+      }
+    }, 24);
+  }
+
+  private handleIncomingMidi = (event: MIDIMessageEvent): void => {
+    const data = event.data;
+    if (!data || data.length === 0) return;
+    if (data[0] === 0xfe || data[0] === 0xf8) return;
+
+    // Instant callback when user changes patch physically on the GR-55 pedals (Program Change 0xC0..0xCF)
+    if ((data[0] & 0xf0) === 0xc0 && data.length >= 2) {
+      const pc = data[1];
+      this.log('RX', data);
+      if (this.extPcTimer !== null) window.clearTimeout(this.extPcTimer);
+      this.extPcTimer = window.setTimeout(() => {
+        this.callbacks.onExternalPatchChange?.(pc);
+        this.requestCurrentPatchSlot();
+        window.setTimeout(() => this.requestCurrentPatch(false), 120);
+      }, 220);
+      return;
+    }
+
+    const dt1 = parseIncomingDt1(data);
+    if (!dt1) return;
+
+    // 0. Check for Current Patch slot reply (01 00 00 00)
+    const slotReply = parseCurrentPatchReply(dt1);
+    if (slotReply) {
+      this.callbacks.onCurrentPatchSlotReceived?.(slotReply);
+      return;
+    }
+
+    // 1. Check for User patch name reply (addr0 0x20..0x22, lsb 0x00, offset 0x01)
+    const nameReply = parseIncomingNameReply(dt1);
+    if (nameReply) {
+      this.callbacks.onPatchNameReceived?.(nameReply.userIndex, nameReply.name);
+      return;
+    }
+
+    // 1b. Check for System global parameter reply (addr0 0x02, addr1 0x00)
+    if (dt1.addr0 === 0x02 && dt1.addr1 === 0x00) {
+      this.callbacks.onSystemFrameReceived?.(dt1.lsb, dt1.offset, dt1.data);
+      return;
+    }
+
+    // 2. Temporary patch buffer replies
+    if (!dt1.isTemp) return;
+
+    if (this.syncing && this.syncBuffer) {
+      for (let i = 0; i < dt1.data.length; i++) {
+        writeSyxByte(this.syncBuffer, dt1.lsb, dt1.offset + i, dt1.data[i]);
+      }
+      if (this.syncTimer !== null) {
+        window.clearTimeout(this.syncTimer);
+      }
+      this.syncTimer = window.setTimeout(() => {
+        const completed = this.syncBuffer;
+        const wasSilent = this.syncSilent;
+        this.syncing = false;
+        this.syncBuffer = null;
+        this.syncTimer = null;
+        if (!wasSilent) {
+          this.lastLog = 'RX: Patch sync complete';
+        }
+        this.emit();
+        if (completed) {
+          this.callbacks.onPatchReceived?.(completed, wasSilent);
+        }
+      }, 260);
+    } else {
+      this.log('RX', data);
+      this.callbacks.onParameterReceived?.(dt1.lsb, dt1.offset, dt1.data);
+    }
+  };
+
+  public requestCurrentPatchSlot(): void {
+    if (!this.output) return;
+    try {
+      this.output.send(buildCurrentPatchRequest());
+    } catch {
+      // ignore
+    }
+  }
+
+  public requestCurrentPatch(silent = false): void {
+    if (!this.output) return;
+    this.syncing = true;
+    this.syncSilent = silent;
+    this.syncBuffer = new Uint8Array(this.templateSyx);
+    const req = buildTempPatchRequest();
+    try {
+      this.output.send(req);
+      if (!silent) this.log('TX', req);
+    } catch {
+      this.syncing = false;
+      this.syncBuffer = null;
+      this.emit();
+      return;
+    }
+
+    if (this.syncTimer !== null) {
+      window.clearTimeout(this.syncTimer);
+    }
+    this.syncTimer = window.setTimeout(() => {
+      if (this.syncing) {
+        this.syncing = false;
+        this.syncBuffer = null;
+        if (!silent) this.lastLog = 'RX: Sync timeout (check GR-55 USB-MIDI)';
+        this.emit();
+      }
+    }, 1800);
+  }
+
+  public selectUserPatch(userPatchIndex: number): void {
+    if (!this.output) return;
+    const msg = buildPatchChangeMessage(userPatchIndex);
+    try {
+      this.output.send(msg);
+      this.log('TX', msg);
+      window.setTimeout(() => this.requestCurrentPatch(), 260);
+    } catch {
+      // ignore
+    }
+  }
+
+  public selectPresetPatch(presetGlobalIndex: number): void {
+    if (!this.output) return;
+    const msg = buildPresetChangeMessage(presetGlobalIndex);
+    try {
+      this.output.send(msg);
+      this.log('TX', msg);
+      window.setTimeout(() => this.requestCurrentPatch(), 260);
+    } catch {
+      // ignore
+    }
+  }
+
+  public writePatchToUserSlot(syxBuffer: Uint8Array, userIndex: number): void {
+    if (!this.output) return;
+    const targeted = retargetSyxToUserSlot(syxBuffer, userIndex);
+    const label = `U${String(Math.floor(userIndex / 3) + 1).padStart(2, '0')}-${(userIndex % 3) + 1}`;
+    this.lastLog = `TX: Writing patch to ${label}…`;
+    this.emit();
+    this.sendRawSyxPaced(targeted, 35, () => {
+      // Send official Flash Commit command so GR-55 shows "Writing..." and persists across power cycles
+      try {
+        this.output?.send(GR55_FLASH_COMMIT_CMD);
+        this.log('TX', GR55_FLASH_COMMIT_CMD);
+      } catch {
+        // ignore
+      }
+      this.lastLog = `TX: Wrote permanent patch to ${label} (Flash commit)`;
+      this.emit();
+      // Wait 650ms after Flash Commit before re-selecting the slot
+      window.setTimeout(() => {
+        if (!this.output) return;
+        try {
+          const selectMsg = buildPatchChangeMessage(userIndex);
+          this.output.send(selectMsg);
+          this.log('TX', selectMsg);
+        } catch {
+          // ignore
+        }
+      }, 650);
+    });
+  }
+
+  public sendRawSyxPaced(syxBuffer: Uint8Array, intervalMs = 35, onComplete?: () => void): void {
+    if (!this.output) return;
+    const frames: Uint8Array[] = [];
+    let i = 0;
+    while (i < syxBuffer.length) {
+      if (syxBuffer[i] === 0xf0) {
+        let end = i + 1;
+        while (end < syxBuffer.length && syxBuffer[end] !== 0xf7) end++;
+        if (end < syxBuffer.length) {
+          frames.push(new Uint8Array(syxBuffer.subarray(i, end + 1)));
+        }
+        i = end + 1;
+      } else {
+        i++;
+      }
+    }
+    let idx = 0;
+    const sendNext = () => {
+      if (!this.output || idx >= frames.length) {
+        onComplete?.();
+        return;
+      }
+      try {
+        this.output.send(frames[idx]);
+      } catch {
+        // ignore
+      }
+      idx++;
+      if (idx < frames.length) {
+        window.setTimeout(sendNext, intervalMs);
+      } else {
+        onComplete?.();
+      }
+    };
+    sendNext();
+  }
+
+  public sendParameter(lsb: number, offset: number, value: number): void {
+    this.sendMultiByteParameter(lsb, offset, [value]);
+  }
+
+  public sendMultiByteParameter(lsb: number, offset: number, data: number[]): void {
+    if (!this.output) return;
+    try {
+      const msg = buildTempDt1Message(lsb, offset, data);
+      this.output.send(msg);
+      this.log('TX', msg);
+    } catch {
+      // ignore
+    }
+  }
+
+  public sendSystemParameter(lsb: number, offset: number, data: number[]): void {
+    if (!this.output) return;
+    try {
+      const msg = buildSystem2Dt1Message(lsb, offset, data);
+      this.output.send(msg);
+      this.log('TX', msg);
+    } catch {
+      // ignore
+    }
+  }
+
+  public sendRawSyx(syxBuffer: Uint8Array): void {
+    if (!this.output) return;
+    let i = 0;
+    while (i < syxBuffer.length) {
+      if (syxBuffer[i] === 0xf0) {
+        let end = i + 1;
+        while (end < syxBuffer.length && syxBuffer[end] !== 0xf7) end++;
+        if (end < syxBuffer.length) {
+          this.output.send(syxBuffer.subarray(i, end + 1));
+        }
+        i = end + 1;
+      } else {
+        i++;
+      }
+    }
+    this.lastLog = 'TX: Sent full patch buffer (1333B)';
+    this.emit();
+  }
+
+  private emit(): void {
+    this.callbacks.onStatusChange?.(this.getState());
+  }
+}
+
+export const gr55Midi = new GR55WebMidi();

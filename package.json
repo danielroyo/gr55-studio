@@ -1,0 +1,39 @@
+{
+  "name": "gr55-studio",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Modern real-time Web MIDI editor and librarian for the Roland GR-55 (GR55 / GR 55) Guitar Synthesizer.",
+  "keywords": [
+    "roland",
+    "gr-55",
+    "gr55",
+    "gr 55",
+    "guitar-synthesizer",
+    "midi",
+    "sysex",
+    "editor",
+    "librarian",
+    "gk-3"
+  ],
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "extract-midi": "node scripts/extract-midi-map.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.0.0",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.7"
+  }
+}
