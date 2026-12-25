@@ -65,22 +65,6 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
   }, [activePatchId]);
 
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    window.addEventListener('click', close);
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('gr55:close-context-menus', close);
-    return () => {
-      window.removeEventListener('click', close);
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('gr55:close-context-menus', close);
-    };
-  }, [contextMenu]);
-
-  useEffect(() => {
     const container = listRef.current;
     if (!container) return;
     const el = container.querySelector<HTMLButtonElement>(`[data-patch-id="${activePatchId}"]`);
@@ -218,7 +202,11 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
               <button
                 key={p.id}
                 data-patch-id={p.id}
-                onClick={() => setFocusedId(p.id)}
+                tabIndex={-1}
+                onClick={() => {
+                  setFocusedId(p.id);
+                  listRef.current?.focus({ preventScroll: true });
+                }}
                 onDoubleClick={() => onSelectPatch(p)}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -229,7 +217,7 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
                   setContextMenu({ x, y, patch: p });
                 }}
                 title="Double-click or press Enter to load on GR-55"
-                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left transition cursor-pointer ${
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left transition cursor-pointer focus:outline-none ${
                   active
                     ? 'bg-cyan-500/15 border border-cyan-500/40 text-white'
                     : focused

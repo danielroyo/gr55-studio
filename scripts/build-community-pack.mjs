@@ -8,8 +8,11 @@ const rootDir = path.resolve(__dirname, '..');
 const outFile = path.join(rootDir, 'public', 'community-patches.bin.gz');
 
 const CAT_DIR =
+  process.env.GR55_PATCH_LIB_DIR ||
   'B:/Music/Gutarra/GR-55/Lib/New/VGuitar Forum GR-55 (Guitar mode) Patches Categorized';
-const FB_DIR = 'C:/FxFloorBoard/GR-55FloorBoard/saved_patches/Guitar Mode';
+const FB_DIR =
+  process.env.GR55_FLOORBOARD_PATCHES_DIR ||
+  'C:/FxFloorBoard/GR-55FloorBoard/saved_patches/Guitar Mode';
 
 const CATEGORY_MAP = {
   Acoustic: 'Acoustic',

@@ -308,7 +308,7 @@ export function createDefaultSystemState(): GR55SystemState {
     0x03: b03,
   };
 
-  const [scaleMsb, scaleLsb] = encodeNibblePair(148); // 648 mm
+  const [scaleMsb, scaleLsb] = encodeNibblePair(GK_SCALE_PRESETS.ST); // ST (648 mm)
   for (let i = 0; i < 10; i++) {
     const gk = new Uint8Array(SYSTEM_BLOCK_SIZES[0x04 + i]);
     writeAsciiName(gk, 0x00, `GK SET${i + 1}`, 8);
@@ -520,7 +520,7 @@ export function parseSystemSyx(bytes: Uint8Array): {
       let end = i + 1;
       while (end < bytes.length && bytes[end] !== 0xf7) end++;
       if (end < bytes.length) {
-        const dt1 = parseIncomingDt1(bytes.subarray(i, end + 1));
+        const dt1 = parseIncomingDt1(bytes.subarray(i, end + 1), false);
         if (dt1 && dt1.addr0 === 0x02 && dt1.addr1 === 0x00) {
           const dataCopy = new Uint8Array(dt1.data);
           frames.push({ lsb: dt1.lsb, offset: dt1.offset, data: dataCopy });

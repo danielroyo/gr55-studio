@@ -20,13 +20,17 @@
 - `src/core/patchFilters.ts` — Engine pura de busca avançada (`-palavra` para excluir), chips incluir/excluir (`≠`, OR no mesmo campo, AND entre campos), ordenação e persistência de Favoritos (`localStorage`).
 - `src/core/eqResponse.ts` — Modelo DSP puro de resposta em frequência logarítmica (`20Hz..20kHz`) compartilhado por `Master EQ`, `MOD Equalizer`, `MFX Equalizer` e `AMP`.
 - `src/core/blockPresets.ts` — Tabela declarativa `BLOCK_SLICE_SPECS` (com grupo compatível `pcm` para `PCM 1` ↔ `PCM 2`), extração/aplicação de snapshots, detecção de preset ativo (`findMatchingPresetId`), serialização `.json` e persistência em `localStorage`.
+- `src/core/assignTargetSpecs.ts` — Ranges reais e formatadores de exibição para os 535 Assign Targets.
+- `src/storage/patchStorage.ts` — Persistência binária assíncrona em `IndexedDB` (com migração transparente do `localStorage`) e backup/restore portátil de Workspace (`serializeWorkspaceBackup` / `parseWorkspaceBackup`).
 - `src/hooks/useSystemState.ts` — Hook DIP que isola `gr55Midi` dos componentes de UI (`SystemView` e painéis em `src/components/system/`), com sync core leve + lazy load dos 10 GK Sets.
 - `src/hooks/useBlockPresets.ts` — Hook DIP para clipboard de bloco e presets salvos.
 - `src/hooks/useBulkTransfer.ts` — Hook DIP para backup em lote `.g5l` e restauração seletiva no `Patch Manager`.
-- `src/core/patchModel.ts` — Modelo `GR55Patch`, mapa `SYX_BLOCK_BASES` (1333B), `patchFromRawSyx`, `arePatchBytesEqual`, `assignByteAddr`, 297 User + 360 Guitar Presets (`LEAD 120`, `RHYTHM 120`, `OTHER 120`).
-- `src/core/webMidi.ts` — Web MIDI bidirecional, scan de 297 nomes User, callback imediato `Program Change (0xC0)`, `Auto Sync` silencioso, gravação permanente em slot User.
-- `src/core/g5lParser.ts` — Import/export `.g5l` (incl. `exportPatchesToG5l` com `public/default.g5l`) e `.syx`.
-- `src/components/` — `HeaderBar`, `PatchSidebar`, `SignalChain`, `ParameterEditor`, `EqualizerPanel`, `ParametricEqGraph`, `BlockPresetBar`, `BlockPresetsManagerTab`, `CommunityLibraryPanel`, `PatchFilterBar`, `MidiPortModal`, `AboutModal`, `PcmSynthPanel`, `ModelingInstrumentPanel`, `DynamicFxEditor`, `AssignsView`, `PedalGkView`, `MasterView`, `SystemView` (+ `system/SystemSetupAudioPanel`, `system/SystemMidiPanel`, `system/SystemPedalGkPanel`, `system/SystemGkSetPanel`), `PatchManagerView`, `WritePatchModal`, `ManagerConflictModals`, `BottomBar`, `RotaryKnob`, `StudioSelect`.
+- `src/hooks/usePatchHistory.ts` — Pilhas de Undo/Redo com refs sincronizadas (fora de updaters do `setState`).
+- `src/hooks/useGlobalShortcuts.ts` — Registro centralizado dos atalhos globais de teclado (`Ctrl+S`, `Ctrl+Z/Y`, `Ctrl+C/V`).
+- `src/core/patchModel.ts` — Modelo `GR55Patch`, `MidiFrame`, `EMPTY_SYX`, mapa `SYX_BLOCK_BASES` (1333B), `patchFromRawSyx`, `arePatchBytesEqual`, `assignByteAddr`, 297 User + 360 Guitar Presets (`LEAD 120`, `RHYTHM 120`, `OTHER 120`).
+- `src/core/webMidi.ts` — Interface `MidiTransport` e classe `GR55WebMidi` (Web MIDI bidirecional, fila FIFO de `readUserPatchFull`, coalescência de TX 16ms, detecção de desconexão física, `subscribeLog` desacoplado, scan de 297 nomes User, `Program Change (0xC0)`, `Auto Sync`, gravação permanente em slot User).
+- `src/core/g5lParser.ts` — Import/export `.g5l` (incl. `exportPatchesToG5l` com `public/default.g5l`, `readG5lSliceByte`) e `.syx` (`exportPatchToSyx` completo via `writeSyxByte`).
+- `src/components/` — `HeaderBar`, `PatchSidebar`, `SignalChain`, `ParameterEditor`, `AmpEditorPanel`, `PcmTonePickerModal`, `EqualizerPanel`, `ParametricEqGraph`, `BlockPresetBar`, `BlockPresetsManagerTab`, `CommunityLibraryPanel`, `PatchDnaCells`, `PatchContextMenu`, `PatchFilterBar`, `MidiPortModal`, `AboutModal`, `PcmSynthPanel`, `ModelingInstrumentPanel`, `DynamicFxEditor`, `AssignsView`, `PedalGkView`, `ExpPedalSubParams`, `MasterView`, `SystemView` (+ `system/SystemSetupAudioPanel`, `system/SystemMidiPanel`, `system/SystemPedalGkPanel`, `system/SystemGkSetPanel`), `PatchManagerView`, `WritePatchModal`, `ManagerConflictModals`, `BottomBar`, `RotaryKnob`, `StudioSelect`.
 - `src/data/` — `gr55-tones.json` (gerado por `scripts/extract-midi-map.mjs`), `gr55-fx-schemas.json` (gerado por `scripts/extract-fx-schemas.mjs`).
 
 ## 3. Regras Críticas do Hardware GR-55

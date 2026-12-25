@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
   AudioWaveform,
@@ -14,10 +14,10 @@ import {
   Sparkles,
   Volume2,
   Waves,
-  X,
 } from 'lucide-react';
 import {
   EditorTabId,
+  EMPTY_SYX,
   EQ_HIGH_CUT_LABELS,
   EQ_LOW_CUT_LABELS,
   EQ_MID_FREQ_LABELS,
@@ -25,18 +25,13 @@ import {
   getModelingTypesForCategory,
   GR55_DATA,
   GR55Patch,
-  LineRoute,
   PcmChannelState,
   readSyxByte,
-  ROUTE_TO_BYTE,
 } from '../core/patchModel';
 import { encodeDelayTime3, ui100ToMidi127, uiPanToMidi127 } from '../core/sysex';
 import { RotaryKnob } from './RotaryKnob';
 import { StudioSelect } from './StudioSelect';
 import { DynamicFxEditor } from './DynamicFxEditor';
-import { AssignsView } from './AssignsView';
-import { MasterView } from './MasterView';
-import { PedalGkView } from './PedalGkView';
 import { PCM_VELO_CURVES, PcmSynthPanel, rawToSigned50, signed50ToRaw } from './PcmSynthPanel';
 import { ModelingInstrumentPanel } from './ModelingInstrumentPanel';
 import { BlockPresetBar } from './BlockPresetBar';
@@ -51,8 +46,9 @@ import {
   EQ_MID_FREQ_HZ,
   EQ_MID_Q_VALUES,
 } from '../core/eqResponse';
-import { ParametricEqGraph } from './ParametricEqGraph';
 import { EqualizerPanel } from './EqualizerPanel';
+import { AmpEditorPanel } from './AmpEditorPanel';
+import { PcmTonePickerModal } from './PcmTonePickerModal';
 
 interface BlockPresetController {
   canPasteBlock: (blockId: PresettableBlockId) => boolean;
@@ -68,7 +64,6 @@ interface BlockPresetController {
 interface ParameterEditorProps {
   patch: GR55Patch;
   selectedTab: EditorTabId;
-  onSelectTab: (tab: EditorTabId) => void;
   onUpdatePatch: (updater: (prev: GR55Patch) => GR55Patch, midiMsg?: [number, number, number[]]) => void;
   blockPresets?: BlockPresetController;
 }
@@ -94,32 +89,6 @@ const BLOCK_HEADER: Record<
 };
 
 const MODELING_CATEGORIES = ['Electric Guitar', 'Acoustic', 'Electric Bass', 'Synth'];
-
-const RouteSelector: React.FC<{
-  value: LineRoute;
-  accent?: string;
-  onChange: (r: LineRoute) => void;
-}> = ({ value, accent = '#f97316', onChange }) => (
-  <div className="flex flex-col gap-1">
-    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-      Line Route
-    </span>
-    <div className="flex bg-[#0d1016] border border-[#2d374a] rounded-lg p-0.5">
-      {(['BYPS', 'AMP', 'MFX'] as LineRoute[]).map((rt) => (
-        <button
-          key={rt}
-          onClick={() => onChange(rt)}
-          className={`px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer ${
-            value === rt ? 'text-white' : 'text-slate-500 hover:text-slate-300'
-          }`}
-          style={value === rt ? { backgroundColor: `${accent}cc` } : undefined}
-        >
-          {rt}
-        </button>
-      ))}
-    </div>
-  </div>
-);
 
 const TogglePill: React.FC<{ label: string; value: boolean; onToggle: () => void; color?: string }> = ({
   label,
@@ -154,32 +123,14 @@ const TogglePill: React.FC<{ label: string; value: boolean; onToggle: () => void
 export const ParameterEditor: React.FC<ParameterEditorProps> = ({
   patch,
   selectedTab,
-  onSelectTab,
   onUpdatePatch,
   blockPresets,
 }) => {
-  const [toneSearch, setToneSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [pcmPickerChannel, setPcmPickerChannel] = useState<'pcm1' | 'pcm2' | null>(null);
   const [pcmSubTab, setPcmSubTab] = useState<'tone' | 'pitch' | 'tvf' | 'tva' | 'lfo'>('tone');
   const [modSubTab, setModSubTab] = useState<'tone' | 'pitch'>('tone');
 
   const meta = BLOCK_HEADER[selectedTab];
-
-  const pcmCategories = useMemo(() => {
-    const set = new Set<string>();
-    GR55_DATA.pcmTones.forEach((t) => set.add(t.category));
-    return ['ALL', ...Array.from(set).sort()];
-  }, []);
-
-  const filteredTones = useMemo(() => {
-    const q = toneSearch.trim().toLowerCase();
-    return GR55_DATA.pcmTones.filter((t) => {
-      if (categoryFilter !== 'ALL' && t.category !== categoryFilter) return false;
-      if (!q) return true;
-      return t.name.toLowerCase().includes(q) || t.category.toLowerCase().includes(q);
-    });
-  }, [toneSearch, categoryFilter]);
 
   const updatePcm = (
     channel: 'pcm1' | 'pcm2',
@@ -263,7 +214,7 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
     const color = channel === 'pcm1' ? '#06b6d4' : '#8b5cf6';
     const lsb = channel === 'pcm1' ? 0x20 : 0x21;
     const filterLsb = channel === 'pcm1' ? 0x30 : 0x31;
-    const rawBuf = patch.rawSyx ?? new Uint8Array(1333);
+    const rawBuf = patch.rawSyx ?? EMPTY_SYX;
     const activeTone = GR55_DATA.pcmTones[ch.toneIndex];
     const lvlVelSens = rawToSigned50(readSyxByte(rawBuf, filterLsb, 0x0e, 64));
     const velCurveType = readSyxByte(rawBuf, filterLsb, 0x0f, 8);
@@ -985,217 +936,13 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
       <div className="flex-1 overflow-y-auto p-4 min-h-0">
         <div className="max-w-[1440px]">
         {selectedTab === 'amp' && (
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-            <div className="xl:col-span-7 flex flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex flex-col flex-1 min-w-[200px] max-w-[250px]">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                    Amp Model (42)
-                  </span>
-                  <StudioSelect
-                    value={patch.amp.type}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      onUpdatePatch((prev) => ({ ...prev, amp: { ...prev.amp, type: v } }), [0x07, 0x01, [v]]);
-                    }}
-                    className="bg-[#0d1016] border border-[#2d374a] rounded-lg px-3 py-1.5 text-xs font-semibold text-white uppercase focus:outline-none focus:border-orange-500"
-                  >
-                    {GR55_DATA.ampModels.map((m, idx) => (
-                      <option key={idx} value={idx}>
-                        {m}
-                      </option>
-                    ))}
-                  </StudioSelect>
-                </div>
-
-                <div className="flex flex-col">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                    Gain Sw
-                  </span>
-                  <div className="flex bg-[#0d1016] border border-[#2d374a] rounded-lg p-0.5">
-                    {(['LOW', 'MID', 'HIGH'] as const).map((lbl, idx) => (
-                      <button
-                        key={lbl}
-                        onClick={() =>
-                          onUpdatePatch(
-                            (p) => ({ ...p, amp: { ...p.amp, gainSw: idx as 0 | 1 | 2 } }),
-                            [0x07, 0x04, [idx]]
-                          )
-                        }
-                        className={`px-2 py-1 rounded text-[9px] font-bold cursor-pointer ${
-                          patch.amp.gainSw === idx ? 'bg-orange-500/25 text-orange-300' : 'text-slate-500 hover:text-slate-300'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4 ml-auto">
-                  {[0, 1, 2, 4, 5, 6, 8, 9, 11, 18, 19, 20].includes(patch.amp.type) && (
-                    <TogglePill
-                      label="Bright"
-                      value={patch.amp.bright}
-                      color="#f97316"
-                      onToggle={() =>
-                        onUpdatePatch(
-                          (prev) => ({ ...prev, amp: { ...prev.amp, bright: !prev.amp.bright } }),
-                          [0x07, 0x0b, [patch.amp.bright ? 0 : 1]]
-                        )
-                      }
-                    />
-                  )}
-                  <TogglePill
-                    label="Solo"
-                    value={patch.amp.solo}
-                    color="#f59e0b"
-                    onToggle={() =>
-                      onUpdatePatch(
-                        (prev) => ({ ...prev, amp: { ...prev.amp, solo: !prev.amp.solo } }),
-                        [0x07, 0x05, [patch.amp.solo ? 0 : 1]]
-                      )
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
-                <div className="flex flex-wrap items-center gap-3.5">
-                  {[
-                    { key: 'gain', label: 'Gain', addr: 0x02, color: '#f97316', max: 120 },
-                    { key: 'bass', label: 'Bass', addr: 0x07, color: '#f59e0b', max: 100 },
-                    { key: 'middle', label: 'Middle', addr: 0x08, color: '#f59e0b', max: 100 },
-                    { key: 'treble', label: 'Treble', addr: 0x09, color: '#f59e0b', max: 100 },
-                    { key: 'presence', label: 'Presence', addr: 0x0a, color: '#eab308', max: 100 },
-                    { key: 'level', label: 'Level', addr: 0x03, color: '#f97316', max: 100 },
-                    { key: 'soloLevel', label: 'Solo Lvl', addr: 0x06, color: '#f59e0b', max: 100 },
-                  ].map((k) => (
-                    <RotaryKnob
-                      key={k.key}
-                      label={k.label}
-                      max={k.max}
-                      value={patch.amp[k.key as 'gain' | 'bass' | 'middle' | 'treble' | 'presence' | 'level' | 'soloLevel']}
-                      color={k.color}
-                      size={54}
-                      onChange={(v) =>
-                        onUpdatePatch((prev) => ({ ...prev, amp: { ...prev.amp, [k.key]: v } }), [0x07, k.addr, [v]])
-                      }
-                    />
-                  ))}
-                </div>
-
-                {/* Speaker & Mic section (matches Amp.PNG) */}
-                <div className="w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div>
-                      <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500 block mb-0.5">
-                        Speaker Type
-                      </label>
-                      <StudioSelect
-                        value={patch.amp.cabinet}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          onUpdatePatch((prev) => ({ ...prev, amp: { ...prev.amp, cabinet: v } }), [0x07, 0x0c, [v]]);
-                        }}
-                        className="bg-[#0d1016] border border-[#2d374a] rounded px-2.5 py-1.5 text-[11px] text-slate-200 min-w-[130px]"
-                      >
-                        {GR55_DATA.cabinetTypes.map((c, i) => (
-                          <option key={i} value={i}>
-                            {c}
-                          </option>
-                        ))}
-                      </StudioSelect>
-                    </div>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500 block mb-0.5">
-                        Mic Dis.
-                      </label>
-                      <StudioSelect
-                        value={patch.amp.micDistance}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          onUpdatePatch((prev) => ({ ...prev, amp: { ...prev.amp, micDistance: v } }), [0x07, 0x0e, [v]]);
-                        }}
-                        className="bg-[#0d1016] border border-[#2d374a] rounded px-2.5 py-1.5 text-[11px] text-slate-200"
-                      >
-                        <option value={0}>Off Mic</option>
-                        <option value={1}>On Mic</option>
-                      </StudioSelect>
-                    </div>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500 block mb-0.5">
-                        Mic Type
-                      </label>
-                      <StudioSelect
-                        value={patch.amp.micType}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          onUpdatePatch((prev) => ({ ...prev, amp: { ...prev.amp, micType: v } }), [0x07, 0x0d, [v]]);
-                        }}
-                        className="bg-[#0d1016] border border-[#2d374a] rounded px-2.5 py-1.5 text-[11px] text-slate-200 min-w-[130px]"
-                      >
-                        {GR55_DATA.micTypes.map((m, i) => (
-                          <option key={i} value={i}>
-                            {m}
-                          </option>
-                        ))}
-                      </StudioSelect>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <RotaryKnob
-                      label="Mic Pos"
-                      value={patch.amp.micPosition}
-                      min={0}
-                      max={10}
-                      defaultValue={5}
-                      displayValue={patch.amp.micPosition === 0 ? 'CTR' : `${patch.amp.micPosition}cm`}
-                      color="#06b6d4"
-                      size={54}
-                      onChange={(v) =>
-                        onUpdatePatch((prev) => ({ ...prev, amp: { ...prev.amp, micPosition: v } }), [0x07, 0x0f, [v]])
-                      }
-                    />
-                    <RotaryKnob
-                      label="Mic Lvl"
-                      value={patch.amp.micLevel}
-                      max={100}
-                      defaultValue={100}
-                      color="#06b6d4"
-                      size={54}
-                      onChange={(v) =>
-                        onUpdatePatch((prev) => ({ ...prev, amp: { ...prev.amp, micLevel: v } }), [0x07, 0x10, [v]])
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="xl:col-span-5 h-[220px]">
-              <ParametricEqGraph
-                config={{
-                  maxDb: 12,
-                  lowShelfHz: 120,
-                  lowGainDb: ((patch.amp.bass - 50) / 50) * 10,
-                  mid1: {
-                    freqHz: 630,
-                    gainDb: ((patch.amp.middle - 50) / 50) * 10,
-                    q: 0.9,
-                  },
-                  mid2: {
-                    freqHz: 6000,
-                    gainDb: ((patch.amp.presence - 50) / 50) * 8 + (patch.amp.bright ? 2.5 : 0),
-                    q: 1.0,
-                  },
-                  highShelfHz: 2500,
-                  highGainDb: ((patch.amp.treble - 50) / 50) * 10,
-                }}
-                accent="#22d3ee"
-              />
-            </div>
-          </div>
+          <AmpEditorPanel
+            patch={patch}
+            onUpdatePatch={onUpdatePatch}
+            renderToggle={(label, value, onToggle, color) => (
+              <TogglePill label={label} value={value} onToggle={onToggle} color={color} />
+            )}
+          />
         )}
 
         {selectedTab === 'mod' && (
@@ -1713,78 +1460,19 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
 
       {/* PCM 910-Tone Picker Modal (opened by clicking Active Tone) */}
       {pcmPickerChannel && (
-        <div
-          className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4"
-          onClick={() => setPcmPickerChannel(null)}
-        >
-          <div
-            className="w-full max-w-2xl h-[70vh] flex flex-col bg-[#141821] border border-[#2f394d] rounded-2xl shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-5 py-3 border-b border-[#283040] bg-[#11151d]">
-              <span className="text-xs font-bold uppercase tracking-widest text-white">
-                Select {pcmPickerChannel === 'pcm1' ? 'PCM 1' : 'PCM 2'} Tone (910)
-              </span>
-              <button
-                onClick={() => setPcmPickerChannel(null)}
-                className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex items-center gap-2 p-3 border-b border-[#242c3b]">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  autoFocus
-                  value={toneSearch}
-                  onChange={(e) => setToneSearch(e.target.value)}
-                  placeholder="Search tone name or category..."
-                  className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#0d1016] border border-[#2d374a] text-sm text-white focus:outline-none focus:border-cyan-500"
-                />
-              </div>
-              <StudioSelect
-                value={categoryFilter}
-                onValueChange={setCategoryFilter}
-                className="bg-[#0d1016] border border-[#2d374a] rounded-lg px-3 py-2 text-xs text-slate-200 max-w-[180px]"
-              >
-                {pcmCategories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </StudioSelect>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5 content-start">
-              {filteredTones.map((t) => {
-                const active = patch[pcmPickerChannel].toneIndex === t.id;
-                const lsb = pcmPickerChannel === 'pcm1' ? 0x20 : 0x21;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => {
-                      updatePcm(pcmPickerChannel, { toneIndex: t.id }, [
-                        lsb,
-                        0x01,
-                        [Math.floor(t.id / 128), t.id % 128],
-                      ]);
-                      setPcmPickerChannel(null);
-                    }}
-                    className={`flex items-center justify-between px-3 py-2 rounded-lg text-left text-xs border transition cursor-pointer ${
-                      active
-                        ? 'bg-cyan-500/20 border-cyan-500/50 text-white'
-                        : 'bg-[#0f131b] border-[#222938] text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    <span className="truncate font-semibold">{t.name}</span>
-                    <span className="text-[9px] text-slate-500 ml-2 shrink-0">{t.category}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        <PcmTonePickerModal
+          channel={pcmPickerChannel}
+          activeToneIndex={patch[pcmPickerChannel].toneIndex}
+          onSelectTone={(toneId) => {
+            const lsb = pcmPickerChannel === 'pcm1' ? 0x20 : 0x21;
+            updatePcm(pcmPickerChannel, { toneIndex: toneId }, [
+              lsb,
+              0x01,
+              [Math.floor(toneId / 128), toneId % 128],
+            ]);
+          }}
+          onClose={() => setPcmPickerChannel(null)}
+        />
       )}
     </section>
   );

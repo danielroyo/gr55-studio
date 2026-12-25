@@ -1,5 +1,5 @@
 import { g5lSliceToSyx } from './g5lParser';
-import { extractPatchDnaFromSyx, PatchDnaSummary } from './patchMetadata';
+import { extractPatchDnaFromG5lSlice, PatchDnaSummary } from './patchMetadata';
 import { GR55Patch, patchFromRawSyx } from './patchModel';
 
 const MAGIC = 'GR55COM1';
@@ -30,7 +30,7 @@ function hasMagic(bytes: Uint8Array): boolean {
 
 export function decodeCommunityPack(
   rawBytes: Uint8Array,
-  defaultSyx: Uint8Array
+  _defaultSyx?: Uint8Array
 ): CommunityLibraryData {
   if (!hasMagic(rawBytes)) {
     throw new Error('Invalid community patch pack header.');
@@ -60,8 +60,7 @@ export function decodeCommunityPack(
     if (off + SLICE_LEN > rawBytes.length) break;
     const [name, catIdx, sourceFile] = items[i];
     const g5lSlice = rawBytes.subarray(off, off + SLICE_LEN);
-    const tempSyx = g5lSliceToSyx(g5lSlice, defaultSyx);
-    const dna = extractPatchDnaFromSyx(tempSyx);
+    const dna = extractPatchDnaFromG5lSlice(g5lSlice);
     entries.push({
       id: `com-${i}`,
       bankLabel: `C${String(i + 1).padStart(4, '0')}`,

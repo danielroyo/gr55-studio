@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Power, RotateCcw, Search } from 'lucide-react';
-import { assignByteAddr, AssignState, GR55_DATA, GR55Patch } from '../core/patchModel';
+import { assignByteAddr, AssignState, GR55_DATA, GR55Patch, MidiFrame } from '../core/patchModel';
+import { resolveAssignTargetSpec } from '../core/assignTargetSpecs';
 import { encodeNibble3 } from '../core/sysex';
 import { RotaryKnob } from './RotaryKnob';
 import { StudioSelect } from './StudioSelect';
@@ -9,7 +10,7 @@ interface AssignsViewProps {
   patch: GR55Patch;
   onUpdatePatch: (
     updater: (prev: GR55Patch) => GR55Patch,
-    midiMsg?: [number, number, number[]]
+    midiMsg?: MidiFrame | MidiFrame[]
   ) => void;
 }
 
@@ -56,47 +57,97 @@ export const AssignsView: React.FC<AssignsViewProps> = ({ patch, onUpdatePatch }
   };
 
   /**
-   * Write a 3-nibble value starting at relOffset (handles Assign 7 crossing 01:7F -> 02:00 cleanly).
+   * Write a 3-nibble value starting at relOffset (handles Assign 7 crossing 01:7F -> 02:00 atomically).
    */
   const setRelNibble3 = (idx: number, relOffset: number, val: number, patchFields: Partial<AssignState>) => {
     const [b0, b1, b2] = encodeNibble3(val);
     const [l0, o0] = assignByteAddr(idx, relOffset);
     const [l1, o1] = assignByteAddr(idx, relOffset + 1);
-    const [l2, o2] = assignByteAddr(idx, relOffset + 2);
+    const [l2] = assignByteAddr(idx, relOffset + 2);
+
+    const updater = (prev: GR55Patch) => ({
+      ...prev,
+      assigns: prev.assigns.map((a, i) => (i === idx ? { ...a, ...patchFields } : a)),
+    });
 
     if (l0 === l1 && l1 === l2) {
-      onUpdatePatch(
-        (prev) => ({
-          ...prev,
-          assigns: prev.assigns.map((a, i) => (i === idx ? { ...a, ...patchFields } : a)),
-        }),
-        [l0, o0, [b0, b1, b2]]
-      );
+      onUpdatePatch(updater, [l0, o0, [b0, b1, b2]]);
+    } else if (l0 === l1) {
+      const [, o2] = assignByteAddr(idx, relOffset + 2);
+      onUpdatePatch(updater, [
+        [l0, o0, [b0, b1]],
+        [l2, o2, [b2]],
+      ]);
     } else {
-      // Split across page boundary (Assign 7 Target: 01:7F + 02:00..01)
-      onUpdatePatch(
-        (prev) => ({
-          ...prev,
-          assigns: prev.assigns.map((a, i) => (i === idx ? { ...a, ...patchFields } : a)),
-        }),
-        [l0, o0, [b0]]
-      );
-      onUpdatePatch((prev) => prev, [l1, o1, [b1, b2]]);
+      // Split across page boundary (Assign 7 Target: 01:7F + 02:00..01) in a single atomic Undo step
+      onUpdatePatch(updater, [
+        [l0, o0, [b0]],
+        [l1, o1, [b1, b2]],
+      ]);
     }
   };
 
   const handleResetAssign = () => {
-    setRelByte(selectedIdx, 0, 0, {
-      enabled: false,
-      targetIndex: 0,
-      targetMin: 0,
-      targetMax: 100,
-      source: 0,
-      mode: 0,
-      rangeLow: 0,
-      rangeHigh: 127,
-    });
+    const defaultBytes = [
+      0, // enabled OFF
+      ...encodeNibble3(0), // targetIndex
+      ...encodeNibble3(0), // targetMin
+      ...encodeNibble3(100), // targetMax
+      0, // source
+      0, // mode (Moment)
+      0, // rangeLow
+      127, // rangeHigh
+      0, // intTrigger
+      30, // intTime
+      0, // intCurve
+      50, // waveRate
+      0, // waveForm
+    ];
+
+    const frames: MidiFrame[] = [];
+    for (let rel = 0; rel < defaultBytes.length; rel++) {
+      const [lsb, off] = assignByteAddr(selectedIdx, rel);
+      const last = frames[frames.length - 1];
+      if (last && last[0] === lsb && last[1] + last[2].length === off) {
+        last[2].push(defaultBytes[rel]);
+      } else {
+        frames.push([lsb, off, [defaultBytes[rel]]]);
+      }
+    }
+
+    onUpdatePatch(
+      (prev) => ({
+        ...prev,
+        assigns: prev.assigns.map((a, i) =>
+          i === selectedIdx
+            ? {
+                ...a,
+                enabled: false,
+                targetIndex: 0,
+                targetMin: 0,
+                targetMax: 100,
+                source: 0,
+                mode: 0,
+                rangeLow: 0,
+                rangeHigh: 127,
+                intTrigger: 0,
+                intTime: 30,
+                intCurve: 0,
+                waveRate: 50,
+                waveForm: 0,
+              }
+            : a
+        ),
+      }),
+      frames
+    );
   };
+
+  const targetSpec = resolveAssignTargetSpec(
+    assign.targetIndex,
+    assign.targetMin,
+    assign.targetMax
+  );
 
   return (
     <div className="space-y-3">
@@ -210,20 +261,22 @@ export const AssignsView: React.FC<AssignsViewProps> = ({ patch, onUpdatePatch }
             <div className="flex items-center justify-start gap-5 pt-1">
               <RotaryKnob
                 label="Target Min"
-                value={Math.min(127, assign.targetMin)}
-                min={0}
-                max={127}
-                defaultValue={0}
+                value={assign.targetMin}
+                min={targetSpec.min}
+                max={targetSpec.max}
+                defaultValue={targetSpec.min}
+                displayValue={targetSpec.formatValue(assign.targetMin)}
                 color="#f59e0b"
                 size={54}
                 onChange={(v) => setRelNibble3(selectedIdx, 4, v, { targetMin: v })}
               />
               <RotaryKnob
                 label="Target Max"
-                value={Math.min(127, assign.targetMax)}
-                min={0}
-                max={127}
-                defaultValue={100}
+                value={assign.targetMax}
+                min={targetSpec.min}
+                max={targetSpec.max}
+                defaultValue={Math.min(targetSpec.max, Math.max(targetSpec.min, 100))}
+                displayValue={targetSpec.formatValue(assign.targetMax)}
                 color="#f97316"
                 size={54}
                 onChange={(v) => setRelNibble3(selectedIdx, 7, v, { targetMax: v })}

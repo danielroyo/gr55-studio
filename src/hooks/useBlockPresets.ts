@@ -108,7 +108,6 @@ export function useBlockPresets() {
     (jsonText: string): number => {
       const incoming = parseBlockPresetsJson(jsonText);
       if (incoming.length === 0) return 0;
-      let addedOrUpdated = 0;
       setPresets((prev) => {
         const next = [...prev];
         for (const item of incoming) {
@@ -123,11 +122,10 @@ export function useBlockPresets() {
               id: `bp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             });
           }
-          addedOrUpdated++;
         }
         return next;
       });
-      return addedOrUpdated;
+      return incoming.length;
     },
     []
   );

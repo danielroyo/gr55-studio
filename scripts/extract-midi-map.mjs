@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const MIDI_XML = 'B:/Music/Gutarra/GR-55/gr55floorboard_source/midi.xml';
+const MIDI_XML = path.join(
+  process.env.GR55_FLOORBOARD_SRC || 'B:/Music/Gutarra/GR-55/gr55floorboard_source',
+  'midi.xml'
+);
 const OUT_FILE = path.resolve(process.cwd(), 'src/data/gr55-tones.json');
 
 console.log('Reading midi.xml (UTF-16LE)...');

@@ -1,6 +1,7 @@
 import React from 'react';
 import fxSchemas from '../data/gr55-fx-schemas.json';
 import {
+  EMPTY_SYX,
   EQ_HIGH_CUT_LABELS,
   EQ_LOW_CUT_LABELS,
   EQ_MID_FREQ_LABELS,
@@ -77,7 +78,7 @@ export const DynamicFxEditor: React.FC<DynamicFxEditorProps> = ({
   accent,
   onSetParam,
 }) => {
-  const buf = rawSyx ?? new Uint8Array(1333);
+  const buf = rawSyx ?? EMPTY_SYX;
 
   // Unified EqualizerPanel for MOD Equalizer (lsb 0x07, offsets 79..89)
   if (kind === 'mod' && typeIndex === 13) {

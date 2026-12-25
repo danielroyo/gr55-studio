@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   ClipboardPaste,
@@ -9,27 +9,32 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
-import { GR55Patch } from '../core/patchModel';
 
-interface PatchContextMenuProps {
+export interface ContextMenuPatchTarget {
+  id: string;
+  bankLabel: string;
+  name: string;
+}
+
+interface PatchContextMenuProps<T extends ContextMenuPatchTarget> {
   x: number;
   y: number;
-  patch: GR55Patch;
+  patch: T;
   copiedPatchName: string | null;
   showShortcuts?: boolean;
   canRemove?: boolean;
   onClose: () => void;
-  onLoadAudition: (patch: GR55Patch) => void;
-  onOpenEditor: (patch: GR55Patch) => void;
-  onCopy: (patch: GR55Patch) => void;
-  onPaste: (patch: GR55Patch) => void;
-  onWrite: (patch: GR55Patch) => void;
-  onSaveToManager?: (patch: GR55Patch) => void;
-  onExportSyx: (patch: GR55Patch) => void;
-  onRemove?: (patch: GR55Patch) => void;
+  onLoadAudition: (patch: T) => void;
+  onOpenEditor: (patch: T) => void;
+  onCopy: (patch: T) => void;
+  onPaste: (patch: T) => void;
+  onWrite: (patch: T) => void;
+  onSaveToManager?: (patch: T) => void;
+  onExportSyx: (patch: T) => void;
+  onRemove?: (patch: T) => void;
 }
 
-export const PatchContextMenu: React.FC<PatchContextMenuProps> = ({
+export function PatchContextMenu<T extends ContextMenuPatchTarget>({
   x,
   y,
   patch,
@@ -45,26 +50,29 @@ export const PatchContextMenu: React.FC<PatchContextMenuProps> = ({
   onSaveToManager,
   onExportSyx,
   onRemove,
-}) => {
+}: PatchContextMenuProps<T>): React.ReactElement {
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     setConfirmRemove(false);
   }, [patch.id]);
 
   useEffect(() => {
+    const close = () => onCloseRef.current();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
-    window.addEventListener('click', onClose);
+    window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
-    window.addEventListener('gr55:close-context-menus', onClose);
+    window.addEventListener('gr55:close-context-menus', close);
     return () => {
-      window.removeEventListener('click', onClose);
+      window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
-      window.removeEventListener('gr55:close-context-menus', onClose);
+      window.removeEventListener('gr55:close-context-menus', close);
     };
-  }, [onClose]);
+  }, []);
 
   const safeLeft = Math.min(x, window.innerWidth - 230);
   const safeTop = Math.min(y, window.innerHeight - (canRemove ? 300 : 260));
@@ -205,4 +213,4 @@ export const PatchContextMenu: React.FC<PatchContextMenuProps> = ({
       )}
     </div>
   );
-};
+}

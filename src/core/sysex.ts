@@ -245,7 +245,10 @@ export interface ParsedIncomingDt1 {
   data: Uint8Array;
 }
 
-export function parseIncomingDt1(msg: Uint8Array): ParsedIncomingDt1 | null {
+export function parseIncomingDt1(
+  msg: Uint8Array,
+  verifyChecksum = true
+): ParsedIncomingDt1 | null {
   if (msg.length < 13) return null;
   if (
     msg[0] !== 0xf0 ||
@@ -262,6 +265,12 @@ export function parseIncomingDt1(msg: Uint8Array): ParsedIncomingDt1 | null {
   const addr1 = msg[8];
   const lsb = msg[9];
   const offset = msg[10];
+  if (verifyChecksum) {
+    const expectedChecksum = calculateRolandChecksum(msg.subarray(7, msg.length - 2));
+    if (msg[msg.length - 2] !== expectedChecksum) {
+      return null;
+    }
+  }
   const data = msg.subarray(11, msg.length - 2);
   return {
     isTemp: addr0 === GR55_TEMP_BUFFER_MSB && addr1 === 0x00,

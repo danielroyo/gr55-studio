@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const SRC_DIR = 'B:/Music/Gutarra/GR-55/gr55floorboard_source';
+const SRC_DIR =
+  process.env.GR55_FLOORBOARD_SRC || 'B:/Music/Gutarra/GR-55/gr55floorboard_source';
 const MIDI_XML = path.join(SRC_DIR, 'midi.xml');
 const OUT_FILE = path.resolve(process.cwd(), 'src/data/gr55-fx-schemas.json');
 

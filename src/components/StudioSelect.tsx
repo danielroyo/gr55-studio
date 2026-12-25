@@ -1,43 +1,52 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
 interface StudioSelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
   onValueChange?: (value: string) => void;
 }
 
 /**
- * Styled dark-studio <select> with built-in mouse wheel stepping.
+ * Styled dark-studio <select> with built-in non-passive mouse wheel stepping.
  */
 export const StudioSelect: React.FC<StudioSelectProps> = ({
-  onWheel,
   onChange,
   onValueChange,
   className = '',
   children,
   ...props
 }) => {
-  const handleWheel = (e: React.WheelEvent<HTMLSelectElement>) => {
-    const el = e.currentTarget;
-    if (el.options.length > 0 && !el.disabled) {
+  const selectRef = useRef<HTMLSelectElement | null>(null);
+  const handlersRef = useRef({ onChange, onValueChange });
+  handlersRef.current = { onChange, onValueChange };
+
+  useEffect(() => {
+    const el = selectRef.current;
+    if (!el) return;
+    const handleNativeWheel = (e: WheelEvent) => {
+      if (el.options.length === 0 || el.disabled) return;
       e.preventDefault();
       e.stopPropagation();
       const delta = e.deltaY > 0 ? 1 : -1;
       const nextIdx = Math.max(0, Math.min(el.options.length - 1, el.selectedIndex + delta));
-      if (nextIdx !== el.selectedIndex) {
-        const nextVal = el.options[nextIdx].value;
-        el.selectedIndex = nextIdx;
-        if (onValueChange) {
-          onValueChange(nextVal);
-        } else if (onChange) {
-          const synthetic = {
-            target: el,
-            currentTarget: el,
-          } as React.ChangeEvent<HTMLSelectElement>;
-          onChange(synthetic);
-        }
+      if (nextIdx === el.selectedIndex) return;
+      const nextVal = el.options[nextIdx].value;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        'value'
+      )?.set;
+      if (setter) {
+        setter.call(el, nextVal);
+      } else {
+        el.value = nextVal;
       }
-    }
-    onWheel?.(e);
-  };
+      if (handlersRef.current.onChange) {
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } else if (handlersRef.current.onValueChange) {
+        handlersRef.current.onValueChange(nextVal);
+      }
+    };
+    el.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleNativeWheel);
+  }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     onChange?.(e);
@@ -46,8 +55,8 @@ export const StudioSelect: React.FC<StudioSelectProps> = ({
 
   return (
     <select
+      ref={selectRef}
       {...props}
-      onWheel={handleWheel}
       onChange={handleChange}
       className={`cursor-pointer ${className}`}
     >

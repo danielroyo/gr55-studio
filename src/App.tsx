@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   RotateCcw,
@@ -20,6 +20,7 @@ import {
   INITIAL_RHYTHM_PATCHES,
   INITIAL_USER_PATCHES,
   LineRoute,
+  MidiFrame,
   patchFromRawSyx,
   ROUTE_TO_BYTE,
   writeSyxByte,
@@ -27,7 +28,6 @@ import {
 import { encodeNibblePair } from './core/sysex';
 import { downloadBytes, exportPatchToSyx, parsePatchFile } from './core/g5lParser';
 import { gr55Midi, MidiConnectionState } from './core/webMidi';
-import { diffPatchBuffers } from './core/patchDiff';
 import {
   applyBlockSnapshot,
   PresettableBlockId,
@@ -58,9 +58,17 @@ import {
   materializeCommunityPatch,
 } from './core/communityLibrary';
 import { loadFavorites, saveFavorites } from './core/patchFilters';
+import {
+  loadImportedPatchesIdb,
+  loadUserCacheIdb,
+  saveImportedPatchesIdb,
+  saveUserCacheIdb,
+} from './storage/patchStorage';
 import { useSystemState } from './hooks/useSystemState';
 import { useBlockPresets } from './hooks/useBlockPresets';
 import { useBulkTransfer } from './hooks/useBulkTransfer';
+import { usePatchHistory } from './hooks/usePatchHistory';
+import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
 import { HeaderBar } from './components/HeaderBar';
 import { LibraryBank, PatchSidebar } from './components/PatchSidebar';
 import { SignalChain } from './components/SignalChain';
@@ -93,12 +101,45 @@ export default function App() {
   const [importedPatches, setImportedPatches] = useState<GR55Patch[]>(() =>
     loadImportedPatches()
   );
-  const [activePatch, setActivePatch] = useState<GR55Patch>(INITIAL_USER_PATCHES[0]);
+  const [activePatch, setActivePatch] = useState<GR55Patch>(() => {
+    const first = userPatches[0];
+    if (first?.rawSyx && first.rawSyx.length >= 1333) {
+      const parsed = patchFromRawSyx(first.rawSyx, first.id, first.bankLabel, first.userIndex);
+      parsed.category = first.category;
+      return parsed;
+    }
+    return INITIAL_USER_PATCHES[0];
+  });
   const [defaultSyx, setDefaultSyx] = useState<Uint8Array>(new Uint8Array(1333));
 
   useEffect(() => {
     saveImportedPatches(importedPatches);
+    void saveImportedPatchesIdb(importedPatches);
   }, [importedPatches]);
+
+  useEffect(() => {
+    let active = true;
+    void loadImportedPatchesIdb().then((patches) => {
+      if (active && patches && patches.length > importedPatches.length) {
+        setImportedPatches(patches);
+      }
+    });
+    void loadUserCacheIdb().then((cache) => {
+      if (!active || !cache) return;
+      setUserPatches((prev) =>
+        prev.map((p) => {
+          if (typeof p.userIndex !== 'number' || p.rawSyx) return p;
+          const hit = cache[p.userIndex];
+          return hit ? { ...p, name: hit.name || p.name, rawSyx: new Uint8Array(hit.rawSyx) } : p;
+        })
+      );
+    });
+    return () => {
+      active = false;
+    };
+  // Hydrate once on mount from IndexedDB (with localStorage migration)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const [sidebarBank, setSidebarBank] = useState<LibraryBank>('user');
   const [patchViewTab, setPatchViewTab] = useState<'edit' | 'master' | 'pedals' | 'assigns'>('edit');
@@ -154,14 +195,27 @@ export default function App() {
     savePatchDescriptions(patchDescriptions);
   }, [patchDescriptions]);
 
-  const [history, setHistory] = useState<GR55Patch[]>([]);
-  const [future, setFuture] = useState<GR55Patch[]>([]);
+  const patchHistory = usePatchHistory();
 
-  const savedRawSyxRef = useRef<Uint8Array | null>(null);
+  const savedRawSyxRef = useRef<Uint8Array | null>(
+    activePatch.rawSyx && activePatch.rawSyx.length >= 1333
+      ? new Uint8Array(activePatch.rawSyx)
+      : null
+  );
   const activeSlotKeyRef = useRef<string>(INITIAL_USER_PATCHES[0].id);
+  const activePatchRef = useRef<GR55Patch>(activePatch);
+  const userPatchesRef = useRef<GR55Patch[]>(userPatches);
   const isDirtyRef = useRef<boolean>(false);
   const isImportedActiveRef = useRef<boolean>(false);
   const lastEditRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
+
+  useEffect(() => {
+    activePatchRef.current = activePatch;
+  }, [activePatch]);
+
+  useEffect(() => {
+    userPatchesRef.current = userPatches;
+  }, [userPatches]);
 
   useEffect(() => {
     isDirtyRef.current = isDirty;
@@ -188,14 +242,15 @@ export default function App() {
             : p
         )
       );
-      setActivePatch((curr) => {
-        if (curr.userIndex !== userIndex) return curr;
+      const curr = activePatchRef.current;
+      if (curr.userIndex === userIndex) {
         savedRawSyxRef.current = new Uint8Array(rawSyx);
-        setIsDirty(false);
         const rebuilt = patchFromRawSyx(rawSyx, curr.id, curr.bankLabel, curr.userIndex);
         rebuilt.category = curr.category;
-        return rebuilt;
-      });
+        activePatchRef.current = rebuilt;
+        setActivePatch(rebuilt);
+        setIsDirty(false);
+      }
     },
     []
   );
@@ -217,6 +272,7 @@ export default function App() {
   }, []);
 
   const bulkTransfer = useBulkTransfer(defaultSyx, showToast, handleSlotRestored, handleSlotInspected);
+  const { scanUserDetails } = bulkTransfer;
 
   const prevScanningNamesRef = useRef(false);
   const autoDetailScannedRef = useRef(false);
@@ -232,17 +288,20 @@ export default function App() {
         .filter((p) => typeof p.userIndex === 'number' && !p.rawSyx)
         .map((p) => p.userIndex!);
       if (missing.length > 0) {
-        void bulkTransfer.scanUserDetails(missing);
+        void scanUserDetails(missing);
       }
     }
     prevScanningNamesRef.current = midiState.scanningNames;
-  }, [midiState.connected, midiState.scanningNames, userPatches, bulkTransfer]);
+  }, [midiState.connected, midiState.scanningNames, userPatches, scanUserDetails]);
 
   useEffect(() => {
-    if (!bulkTransfer.detailScan) {
+    if (midiState.scanningNames || bulkTransfer.detailScan) return;
+    const timer = window.setTimeout(() => {
       saveUserPatchCache(userPatches);
-    }
-  }, [bulkTransfer.detailScan, userPatches]);
+      void saveUserCacheIdb(userPatches);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [midiState.scanningNames, bulkTransfer.detailScan, userPatches]);
 
   const handleInspectUserSlot = useCallback(
     async (userIndex: number) => {
@@ -268,11 +327,6 @@ export default function App() {
       });
     },
     [bulkTransfer, showToast]
-  );
-
-  const writeDiffSummary = useMemo(
-    () => (writeModalOpen ? diffPatchBuffers(savedRawSyxRef.current, activePatch.rawSyx) : undefined),
-    [writeModalOpen, activePatch.rawSyx]
   );
 
   const handleToggleAB = useCallback(() => {
@@ -308,18 +362,20 @@ export default function App() {
     (nextRawSyx: Uint8Array, frames: Array<[number, number, number[]]>, toastMsg?: string) => {
       setAbComparingOriginal(false);
       abEditedPatchRef.current = null;
-      setActivePatch((prev) => {
-        setHistory((h) => [...h.slice(-29), prev]);
-        setFuture([]);
-        const rebuilt = patchFromRawSyx(nextRawSyx, prev.id, prev.bankLabel, prev.userIndex);
-        rebuilt.presetIndex = prev.presetIndex;
-        rebuilt.category = prev.category;
-        const dirty = savedRawSyxRef.current
-          ? !arePatchBytesEqual(nextRawSyx, savedRawSyxRef.current)
-          : true;
-        setIsDirty(dirty);
-        return rebuilt;
-      });
+      const prev = activePatchRef.current;
+      patchHistory.pushSnapshot(prev);
+
+      const rebuilt = patchFromRawSyx(nextRawSyx, prev.id, prev.bankLabel, prev.userIndex);
+      rebuilt.presetIndex = prev.presetIndex;
+      rebuilt.category = prev.category;
+      activePatchRef.current = rebuilt;
+      setActivePatch(rebuilt);
+
+      const dirty = savedRawSyxRef.current
+        ? !arePatchBytesEqual(nextRawSyx, savedRawSyxRef.current)
+        : true;
+      setIsDirty(dirty);
+
       if (midiState.connected) {
         frames.forEach(([lsb, off, bytes], idx) => {
           window.setTimeout(() => gr55Midi.sendMultiByteParameter(lsb, off, bytes), idx * 15);
@@ -327,7 +383,7 @@ export default function App() {
       }
       if (toastMsg) showToast(toastMsg);
     },
-    [midiState.connected, showToast]
+    [midiState.connected, showToast, patchHistory.pushSnapshot]
   );
 
   const blockPresetController = useMemo(
@@ -418,19 +474,16 @@ export default function App() {
           const sub = (slot.index % 3) + 1;
           const label = `U${String(bank).padStart(2, '0')}-${sub}`;
           setHardwareSlot({ label, userIndex: slot.index });
-          setUserPatches((prev) => {
-            const target = prev.find((p) => p.userIndex === slot.index);
-            if (target && target.id !== activeSlotKeyRef.current) {
-              activeSlotKeyRef.current = target.id;
-              savedRawSyxRef.current = null;
-              setSidebarBank(slot.kind);
-              setHistory([]);
-              setFuture([]);
-              setActivePatch({ ...target });
-              setIsDirty(false);
-            }
-            return prev;
-          });
+          const target = userPatchesRef.current.find((p) => p.userIndex === slot.index);
+          if (target && target.id !== activeSlotKeyRef.current) {
+            activeSlotKeyRef.current = target.id;
+            savedRawSyxRef.current = null;
+            patchHistory.clearHistory();
+            activePatchRef.current = { ...target };
+            setSidebarBank(slot.kind);
+            setActivePatch(activePatchRef.current);
+            setIsDirty(false);
+          }
         } else {
           const list =
             slot.kind === 'lead'
@@ -445,10 +498,10 @@ export default function App() {
           if (target && target.id !== activeSlotKeyRef.current) {
             activeSlotKeyRef.current = target.id;
             savedRawSyxRef.current = null;
+            patchHistory.clearHistory();
+            activePatchRef.current = { ...target };
             setSidebarBank(slot.kind);
-            setHistory([]);
-            setFuture([]);
-            setActivePatch({ ...target });
+            setActivePatch(activePatchRef.current);
             setIsDirty(false);
           }
         }
@@ -457,9 +510,12 @@ export default function App() {
         setUserPatches((prev) =>
           prev.map((p) => (p.userIndex === userIndex ? { ...p, name } : p))
         );
-        setActivePatch((curr) =>
-          curr.userIndex === userIndex && !isDirtyRef.current ? { ...curr, name } : curr
-        );
+        const curr = activePatchRef.current;
+        if (curr.userIndex === userIndex && !isDirtyRef.current) {
+          const renamed = { ...curr, name };
+          activePatchRef.current = renamed;
+          setActivePatch(renamed);
+        }
       },
       onPatchReceived: (rawSyx, silent) => {
         const baseline = savedRawSyxRef.current;
@@ -469,10 +525,8 @@ export default function App() {
         } else {
           setIsDirty(!arePatchBytesEqual(rawSyx, baseline));
         }
-        setActivePatch((curr) => {
-          if (silent && curr.rawSyx && arePatchBytesEqual(rawSyx, curr.rawSyx)) {
-            return curr;
-          }
+        const curr = activePatchRef.current;
+        if (!(silent && curr.rawSyx && arePatchBytesEqual(rawSyx, curr.rawSyx))) {
           const synced = patchFromRawSyx(
             rawSyx,
             curr.id,
@@ -481,36 +535,47 @@ export default function App() {
           );
           synced.presetIndex = curr.presetIndex;
           synced.category = curr.category;
+          activePatchRef.current = synced;
+          setActivePatch(synced);
           if (typeof curr.userIndex === 'number') {
-            setUserPatches((prev) =>
-              prev.map((p) =>
-                p.userIndex === curr.userIndex
+            const uIdx = curr.userIndex;
+            setUserPatches((prev) => {
+              const existing = prev.find((p) => p.userIndex === uIdx);
+              if (
+                existing &&
+                existing.name === synced.name &&
+                existing.rawSyx &&
+                arePatchBytesEqual(existing.rawSyx, rawSyx)
+              ) {
+                return prev;
+              }
+              return prev.map((p) =>
+                p.userIndex === uIdx
                   ? { ...p, name: synced.name, rawSyx: new Uint8Array(rawSyx) }
                   : p
-              )
-            );
+              );
+            });
           }
-          return synced;
-        });
+        }
         if (!silent) {
           showToast('Synced current patch from GR-55.');
         }
       },
       onParameterReceived: (lsb, offset, data) => {
-        setActivePatch((curr) => {
-          if (!curr.rawSyx) return curr;
-          const nextRaw = new Uint8Array(curr.rawSyx);
-          for (let i = 0; i < data.length; i++) {
-            writeSyxByte(nextRaw, lsb, offset + i, data[i]);
-          }
-          const synced = patchFromRawSyx(nextRaw, curr.id, curr.bankLabel, curr.userIndex);
-          synced.presetIndex = curr.presetIndex;
-          synced.category = curr.category;
-          if (savedRawSyxRef.current) {
-            setIsDirty(!arePatchBytesEqual(nextRaw, savedRawSyxRef.current));
-          }
-          return synced;
-        });
+        const curr = activePatchRef.current;
+        if (!curr.rawSyx) return;
+        const nextRaw = new Uint8Array(curr.rawSyx);
+        for (let i = 0; i < data.length; i++) {
+          writeSyxByte(nextRaw, lsb, offset + i, data[i]);
+        }
+        const synced = patchFromRawSyx(nextRaw, curr.id, curr.bankLabel, curr.userIndex);
+        synced.presetIndex = curr.presetIndex;
+        synced.category = curr.category;
+        activePatchRef.current = synced;
+        setActivePatch(synced);
+        if (savedRawSyxRef.current) {
+          setIsDirty(!arePatchBytesEqual(nextRaw, savedRawSyxRef.current));
+        }
       },
       onSystemFrameReceived: (lsb, offset, data) => {
         handleSystemFrameRef.current(lsb, offset, data);
@@ -526,6 +591,9 @@ export default function App() {
         const arr = new Uint8Array(buf);
         setDefaultSyx(arr);
         gr55Midi.setTemplateSyx(arr);
+        if (!savedRawSyxRef.current && !isDirtyRef.current && !activePatchRef.current.rawSyx) {
+          savedRawSyxRef.current = new Uint8Array(arr);
+        }
       })
       .catch(() => {
         /* fallback empty template */
@@ -556,77 +624,78 @@ export default function App() {
   }, [autoSync, midiState.connected, midiState.syncing, midiState.scanningNames]);
 
   const updateActivePatch = useCallback(
-    (updater: (prev: GR55Patch) => GR55Patch, midiMsg?: [number, number, number[]]) => {
-      setActivePatch((prev) => {
-        const next = updater(prev);
-        let updatedRaw = next.rawSyx ?? prev.rawSyx;
-        if (midiMsg) {
-          const base = updatedRaw ? new Uint8Array(updatedRaw) : new Uint8Array(defaultSyx);
-          for (let i = 0; i < midiMsg[2].length; i++) {
-            writeSyxByte(base, midiMsg[0], midiMsg[1] + i, midiMsg[2][i]);
+    (updater: (prev: GR55Patch) => GR55Patch, midiMsg?: MidiFrame | MidiFrame[]) => {
+      const frames: MidiFrame[] = !midiMsg
+        ? []
+        : Array.isArray(midiMsg[0])
+          ? (midiMsg as MidiFrame[])
+          : [midiMsg as MidiFrame];
+
+      const prev = activePatchRef.current;
+      const next = updater(prev);
+      let updatedRaw = next.rawSyx ?? prev.rawSyx;
+      if (frames.length > 0) {
+        const base = updatedRaw ? new Uint8Array(updatedRaw) : new Uint8Array(defaultSyx);
+        for (const [lsb, off, bytes] of frames) {
+          for (let i = 0; i < bytes.length; i++) {
+            writeSyxByte(base, lsb, off + i, bytes[i]);
           }
-          updatedRaw = base;
         }
-        const finalPatch = updatedRaw ? { ...next, rawSyx: updatedRaw } : next;
+        updatedRaw = base;
+      }
+      const finalPatch = updatedRaw ? { ...next, rawSyx: updatedRaw } : next;
+      activePatchRef.current = finalPatch;
+      setActivePatch(finalPatch);
 
-        const now = Date.now();
-        const editKey = midiMsg ? `${midiMsg[0]}:${midiMsg[1]}` : 'ui';
-        if (editKey !== lastEditRef.current.key || now - lastEditRef.current.time > 450) {
-          setHistory((h) => [...h.slice(-29), prev]);
-          setFuture([]);
-        }
-        lastEditRef.current = { key: editKey, time: now };
+      const now = Date.now();
+      const editKey =
+        frames.length > 0 ? frames.map(([lsb, off]) => `${lsb}:${off}`).join(',') : 'ui';
+      if (editKey !== lastEditRef.current.key || now - lastEditRef.current.time > 450) {
+        patchHistory.pushSnapshot(prev);
+      }
+      lastEditRef.current = { key: editKey, time: now };
 
-        const dirty = savedRawSyxRef.current
-          ? !arePatchBytesEqual(finalPatch.rawSyx, savedRawSyxRef.current)
-          : true;
-        setIsDirty(dirty);
+      const dirty = savedRawSyxRef.current
+        ? !arePatchBytesEqual(finalPatch.rawSyx, savedRawSyxRef.current)
+        : true;
+      setIsDirty(dirty);
 
-        if (finalPatch.name !== prev.name && typeof finalPatch.userIndex === 'number') {
-          setUserPatches((list) =>
-            list.map((p) => (p.userIndex === finalPatch.userIndex ? { ...p, name: finalPatch.name } : p))
-          );
+      if (frames.length > 0 && midiState.connected) {
+        for (const [lsb, off, bytes] of frames) {
+          gr55Midi.sendMultiByteParameter(lsb, off, bytes);
         }
-        if (midiMsg && midiState.connected) {
-          gr55Midi.sendMultiByteParameter(midiMsg[0], midiMsg[1], midiMsg[2]);
-        }
-        return finalPatch;
-      });
+      }
     },
-    [midiState.connected, defaultSyx]
+    [midiState.connected, defaultSyx, patchHistory.pushSnapshot]
   );
 
   const handleUndo = useCallback(() => {
-    setHistory((h) => {
-      if (h.length === 0) return h;
-      const prev = h[h.length - 1];
-      setFuture((f) => [activePatch, ...f.slice(0, 29)]);
-      setActivePatch(prev);
-      setIsDirty(
-        savedRawSyxRef.current ? !arePatchBytesEqual(prev.rawSyx, savedRawSyxRef.current) : h.length > 1
-      );
-      if (midiState.connected && prev.rawSyx) {
-        gr55Midi.sendRawSyx(prev.rawSyx);
-      }
-      return h.slice(0, -1);
-    });
-  }, [activePatch, midiState.connected]);
+    const res = patchHistory.popUndo(activePatchRef.current);
+    if (!res) return;
+    activePatchRef.current = res.patch;
+    setActivePatch(res.patch);
+    setIsDirty(
+      savedRawSyxRef.current
+        ? !arePatchBytesEqual(res.patch.rawSyx, savedRawSyxRef.current)
+        : res.remaining > 0
+    );
+    if (midiState.connected && res.patch.rawSyx) {
+      gr55Midi.sendRawSyx(res.patch.rawSyx);
+    }
+  }, [midiState.connected, patchHistory.popUndo]);
 
   const handleRedo = useCallback(() => {
-    setFuture((f) => {
-      if (f.length === 0) return f;
-      const next = f[0];
-      setHistory((h) => [...h.slice(-29), activePatch]);
-      setActivePatch(next);
-      setIsDirty(
-        savedRawSyxRef.current ? !arePatchBytesEqual(next.rawSyx, savedRawSyxRef.current) : true
-      );
-      if (midiState.connected && next.rawSyx) {
-        gr55Midi.sendRawSyx(next.rawSyx);
-      }
-      return f.slice(1);
-    });
-  }, [activePatch, midiState.connected]);
+    const next = patchHistory.popRedo(activePatchRef.current);
+    if (!next) return;
+    activePatchRef.current = next;
+    setActivePatch(next);
+    setIsDirty(
+      savedRawSyxRef.current ? !arePatchBytesEqual(next.rawSyx, savedRawSyxRef.current) : true
+    );
+    if (midiState.connected && next.rawSyx) {
+      gr55Midi.sendRawSyx(next.rawSyx);
+    }
+  }, [midiState.connected, patchHistory.popRedo]);
 
   const handleCopyPatch = useCallback(
     (src?: GR55Patch) => {
@@ -648,8 +717,8 @@ export default function App() {
       pasted.category = dest.category;
 
       activeSlotKeyRef.current = dest.id;
-      setHistory((h) => [...h.slice(-29), activePatch]);
-      setFuture([]);
+      patchHistory.pushSnapshot(activePatchRef.current);
+      activePatchRef.current = pasted;
       setActivePatch(pasted);
       setIsDirty(true);
       if (midiState.connected) {
@@ -657,7 +726,7 @@ export default function App() {
       }
       showToast(`Pasted "${copiedPatch.name}" into ${dest.bankLabel} — click WRITE to save.`);
     },
-    [copiedPatch, activePatch, midiState.connected, showToast]
+    [copiedPatch, activePatch, midiState.connected, showToast, patchHistory.pushSnapshot]
   );
 
   const activeBankList =
@@ -671,14 +740,16 @@ export default function App() {
             ? otherPatches
             : importedPatches;
 
-  const allPatches = [...userPatches, ...INITIAL_PRESET_PATCHES, ...importedPatches];
+  const allPatches = useMemo(
+    () => [...userPatches, ...INITIAL_PRESET_PATCHES, ...importedPatches],
+    [userPatches, importedPatches]
+  );
 
   const executeSelectPatch = (patch: GR55Patch) => {
     setAbComparingOriginal(false);
     abEditedPatchRef.current = null;
     activeSlotKeyRef.current = patch.id;
-    setHistory([]);
-    setFuture([]);
+    patchHistory.clearHistory();
     if (patch.category === 'USER') setSidebarBank('user');
     else if (patch.category === 'LEAD') setSidebarBank('lead');
     else if (patch.category === 'RHYTHM') setSidebarBank('rhythm');
@@ -748,64 +819,15 @@ export default function App() {
     handleSelectPatch(list[nextIdx]);
   };
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const targetEl = e.target as HTMLElement | null;
-      const isEditingField =
-        targetEl?.tagName === 'INPUT' ||
-        targetEl?.tagName === 'TEXTAREA' ||
-        targetEl?.tagName === 'SELECT' ||
-        targetEl?.isContentEditable;
-
-      const key = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && key === 's') {
-        e.preventDefault();
-        setWriteModalOpen(true);
-        return;
-      }
-
-      if (isEditingField || writeModalOpen || pendingPatch) return;
-
-      if ((e.ctrlKey || e.metaKey) && key === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && key === 'y') {
-        e.preventDefault();
-        handleRedo();
-      } else if ((e.ctrlKey || e.metaKey) && key === 'c') {
-        const sel = window.getSelection()?.toString();
-        if (!sel) {
-          e.preventDefault();
-          handleCopyPatch(activePatch);
-        }
-      } else if ((e.ctrlKey || e.metaKey) && key === 'v') {
-        if (copiedPatch) {
-          e.preventDefault();
-          handlePastePatch(activePatch);
-        }
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        handleStepPatch(-1);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        handleStepPatch(1);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    handleUndo,
-    handleRedo,
-    handleCopyPatch,
-    handlePastePatch,
-    copiedPatch,
-    activePatch,
-    writeModalOpen,
-    pendingPatch,
-    activeBankList,
-    isDirty,
-  ]);
+  useGlobalShortcuts({
+    disabled: writeModalOpen || Boolean(pendingPatch),
+    canPaste: Boolean(copiedPatch),
+    onOpenWrite: () => setWriteModalOpen(true),
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    onCopy: () => handleCopyPatch(activePatchRef.current),
+    onPaste: () => handlePastePatch(activePatchRef.current),
+  });
 
   const handleConnectMidiPort = async (inputId?: string, outputId?: string) => {
     const res = await gr55Midi.connect(inputId, outputId);
@@ -888,8 +910,8 @@ export default function App() {
       ) {
         activeSlotKeyRef.current = savedPatch.id;
         savedRawSyxRef.current = new Uint8Array(savedPatch.rawSyx!);
-        setHistory([]);
-        setFuture([]);
+        patchHistory.clearHistory();
+        activePatchRef.current = savedPatch;
         setActivePatch(savedPatch);
         setIsDirty(false);
       }
@@ -953,9 +975,11 @@ export default function App() {
     showToast(`Exported ${safeName}.syx`);
   };
 
-  const handleExportActive = () => handleExportPatch(activePatch);
-
-  const handleConfirmWrite = (targetUserIndex: number, newName: string) => {
+  const handleConfirmWrite = (
+    targetUserIndex: number,
+    newName: string,
+    verifyAfterWrite = false
+  ) => {
     setAbComparingOriginal(false);
     abEditedPatchRef.current = null;
     const targetSlot = userPatches.find((p) => p.userIndex === targetUserIndex);
@@ -972,22 +996,43 @@ export default function App() {
     const syx = exportPatchToSyx(updatedPatch, defaultSyx);
 
     if (midiState.connected) {
-      gr55Midi.writePatchToUserSlot(syx, targetUserIndex);
-      showToast(`Wrote "${newName}" to GR-55 ${updatedPatch.bankLabel}!`);
+      if (verifyAfterWrite) {
+        showToast(`Writing & verifying "${newName}" at ${updatedPatch.bankLabel}…`);
+        void (async () => {
+          await gr55Midi.writePatchToUserSlotAsync(syx, targetUserIndex);
+          const readBack = await gr55Midi.readUserPatchFull(targetUserIndex);
+          gr55Midi.selectUserPatch(targetUserIndex);
+          if (readBack && arePatchBytesEqual(readBack, syx)) {
+            showToast(`Verified ${updatedPatch.bankLabel} in GR-55 Flash ✔`);
+          } else {
+            showToast(
+              `Warning: Flash read-back mismatch on ${updatedPatch.bankLabel} — check MIDI connection.`
+            );
+          }
+        })();
+      } else {
+        gr55Midi.writePatchToUserSlot(syx, targetUserIndex);
+        showToast(`Wrote "${newName}" to GR-55 ${updatedPatch.bankLabel}!`);
+      }
     } else {
       showToast(`Saved "${newName}" locally to ${updatedPatch.bankLabel} (offline).`);
     }
 
     setUserPatches((prev) =>
-      prev.map((p) => (p.userIndex === targetUserIndex ? { ...updatedPatch, id: p.id } : p))
+      prev.map((p) =>
+        p.userIndex === targetUserIndex
+          ? { ...updatedPatch, id: p.id, rawSyx: new Uint8Array(syx) }
+          : p
+      )
     );
     activeSlotKeyRef.current = targetId;
     savedRawSyxRef.current = new Uint8Array(syx);
+    patchHistory.clearHistory();
+    const writtenPatch = { ...updatedPatch, rawSyx: syx };
+    activePatchRef.current = writtenPatch;
     setHardwareSlot({ label: updatedPatch.bankLabel, userIndex: targetUserIndex });
     setSidebarBank('user');
-    setHistory([]);
-    setFuture([]);
-    setActivePatch({ ...updatedPatch, rawSyx: syx });
+    setActivePatch(writtenPatch);
     setIsDirty(false);
     setWriteModalOpen(false);
 
@@ -1020,8 +1065,7 @@ export default function App() {
       );
       restored.category = activePatch.category;
       setActivePatch(restored);
-      setHistory([]);
-      setFuture([]);
+      patchHistory.clearHistory();
       setIsDirty(false);
       if (midiState.connected) {
         gr55Midi.sendRawSyx(savedRawSyxRef.current);
@@ -1031,8 +1075,7 @@ export default function App() {
     }
     if (midiState.connected) {
       savedRawSyxRef.current = null;
-      setHistory([]);
-      setFuture([]);
+      patchHistory.clearHistory();
       setIsDirty(false);
       if (typeof activePatch.userIndex === 'number') {
         gr55Midi.selectUserPatch(activePatch.userIndex);
@@ -1052,16 +1095,17 @@ export default function App() {
       restored.presetIndex = activePatch.presetIndex;
       restored.category = activePatch.category;
       setActivePatch(restored);
-      setHistory([]);
-      setFuture([]);
+      patchHistory.clearHistory();
       setIsDirty(false);
       showToast('Reverted unsaved changes.');
-    } else if (history.length > 0) {
-      setActivePatch(history[0]);
-      setHistory([]);
-      setFuture([]);
-      setIsDirty(false);
-      showToast('Reverted unsaved changes.');
+    } else {
+      const first = patchHistory.firstSnapshot();
+      if (first) {
+        setActivePatch(first);
+        patchHistory.clearHistory();
+        setIsDirty(false);
+        showToast('Reverted unsaved changes.');
+      }
     }
   };
 
@@ -1100,7 +1144,14 @@ export default function App() {
         onToggleAutoSync={() => setAutoSync((v) => !v)}
         onPrevPatch={() => handleStepPatch(-1)}
         onNextPatch={() => handleStepPatch(1)}
-        onRenamePatch={(name) => updateActivePatch((p) => ({ ...p, name }))}
+        onRenamePatch={(name) => {
+          const padded = name.slice(0, 16).padEnd(16, ' ');
+          const bytes = Array.from(padded, (ch) => {
+            const c = ch.charCodeAt(0);
+            return c >= 0x20 && c <= 0x7e ? c : 0x20;
+          });
+          updateActivePatch((p) => ({ ...p, name }), [0x00, 0x01, bytes]);
+        }}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -1309,7 +1360,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleUndo}
-                      disabled={history.length === 0}
+                      disabled={!patchHistory.canUndo}
                       className="p-1.5 rounded text-slate-300 hover:bg-[#1c222e] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
                       title="Undo (Ctrl+Z)"
                     >
@@ -1318,7 +1369,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleRedo}
-                      disabled={future.length === 0}
+                      disabled={!patchHistory.canRedo}
                       className="p-1.5 rounded text-slate-300 hover:bg-[#1c222e] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
                       title="Redo (Ctrl+Y)"
                     >
@@ -1450,26 +1501,28 @@ export default function App() {
                       )
                     }
                     onToggleSource={(src) => {
+                      const curr = activePatchRef.current;
                       if (src === 'normalPu') {
                         updateActivePatch(
                           (p) => ({ ...p, normalPuEnabled: !p.normalPuEnabled }),
-                          [0x02, 0x32, [activePatch.normalPuEnabled ? 1 : 0]]
+                          [0x02, 0x32, [curr.normalPuEnabled ? 1 : 0]]
                         );
                       } else if (src === 'modeling') {
                         updateActivePatch(
                           (p) => ({ ...p, modeling: { ...p.modeling, enabled: !p.modeling.enabled } }),
-                          [0x10, 0x0a, [activePatch.modeling.enabled ? 1 : 0]]
+                          [0x10, 0x0a, [curr.modeling.enabled ? 1 : 0]]
                         );
                       } else {
                         const lsb = src === 'pcm1' ? 0x20 : 0x21;
                         updateActivePatch(
                           (p) => ({ ...p, [src]: { ...p[src], enabled: !p[src].enabled } }),
-                          [lsb, 0x03, [activePatch[src].enabled ? 1 : 0]]
+                          [lsb, 0x03, [curr[src].enabled ? 1 : 0]]
                         );
                       }
                     }}
                     onChangeSourceRoute={handleChangeSourceRoute}
                     onToggleEffect={(fx) => {
+                      const curr = activePatchRef.current;
                       const addrMap: Record<typeof fx, [number, number]> = {
                         amp: [0x07, 0x00],
                         mod: [0x07, 0x15],
@@ -1482,7 +1535,7 @@ export default function App() {
                       const [lsb, off] = addrMap[fx];
                       updateActivePatch(
                         (p) => ({ ...p, [fx]: { ...p[fx], enabled: !p[fx].enabled } }),
-                        [lsb, off, [activePatch[fx].enabled ? 0 : 1]]
+                        [lsb, off, [curr[fx].enabled ? 0 : 1]]
                       );
                     }}
                   />
@@ -1490,7 +1543,6 @@ export default function App() {
                   <ParameterEditor
                     patch={activePatch}
                     selectedTab={selectedTab}
-                    onSelectTab={setSelectedTab}
                     onUpdatePatch={updateActivePatch}
                     blockPresets={blockPresetController}
                   />
@@ -1510,14 +1562,14 @@ export default function App() {
         ctlOn={activePatch.pedals.ctlStatus === 1}
         expSwOn={activePatch.pedals.expSwStatus === 1}
         onToggleCtl={() => {
-          const next = activePatch.pedals.ctlStatus === 1 ? 0 : 1;
+          const next = activePatchRef.current.pedals.ctlStatus === 1 ? 0 : 1;
           updateActivePatch(
             (p) => ({ ...p, pedals: { ...p.pedals, ctlStatus: next } }),
             [0x00, 0x11, [next]]
           );
         }}
         onToggleExpSw={() => {
-          const next = activePatch.pedals.expSwStatus === 1 ? 0 : 1;
+          const next = activePatchRef.current.pedals.expSwStatus === 1 ? 0 : 1;
           updateActivePatch(
             (p) => ({ ...p, pedals: { ...p.pedals, expSwStatus: next } }),
             [0x00, 0x4d, [next]]
@@ -1532,7 +1584,7 @@ export default function App() {
           patch={activePatch}
           userPatches={userPatches}
           connected={midiState.connected}
-          diffSummary={writeDiffSummary}
+          savedRawSyx={savedRawSyxRef.current}
           defaultTargetIndex={hardwareSlot?.userIndex}
           onConfirmWrite={handleConfirmWrite}
           onClose={() => setWriteModalOpen(false)}

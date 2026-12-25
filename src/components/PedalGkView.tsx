@@ -1,7 +1,7 @@
 import React from 'react';
-import { GR55_DATA, GR55Patch, PedalGkState, readSyxByte } from '../core/patchModel';
+import { EMPTY_SYX, GR55_DATA, GR55Patch, PedalGkState, readSyxByte } from '../core/patchModel';
 import { SystemOverrideInfo } from '../core/systemModel';
-import { RotaryKnob } from './RotaryKnob';
+import { ExpFunctionKind, ExpPedalSubParams, PEDAL_SOURCE_LABELS, PedalToggleRow } from './ExpPedalSubParams';
 import { StudioSelect } from './StudioSelect';
 
 interface PedalGkViewProps {
@@ -10,8 +10,16 @@ interface PedalGkViewProps {
   systemOverrides?: SystemOverrideInfo;
 }
 
-const SOURCE_LABELS = ['PCM 1', 'PCM 2', 'MODEL', 'NORM PU'] as const;
-const CROSS_FADER_OPTS = ['Off', 'Toe', 'Heel'] as const;
+const PATCH_EXP_FN_KINDS: Readonly<Record<number, ExpFunctionKind>> = {
+  2: 'tone_vol',
+  3: 'pitch_bend',
+  4: 'modulation',
+  5: 'cross_fader',
+  6: 'delay_level',
+  7: 'reverb_level',
+  8: 'chorus_level',
+  9: 'mod_ctrl',
+};
 
 export const PedalGkView: React.FC<PedalGkViewProps> = ({ patch, onUpdatePatch, systemOverrides }) => {
   const renderOverrideBadge = (label?: string) =>
@@ -20,7 +28,7 @@ export const PedalGkView: React.FC<PedalGkViewProps> = ({ patch, onUpdatePatch, 
         SYSTEM: {label}
       </span>
     ) : null;
-  const buf = patch.rawSyx ?? new Uint8Array(1333);
+  const buf = patch.rawSyx ?? EMPTY_SYX;
 
   const readB = (lsb: number, off: number, fb = 0) => readSyxByte(buf, lsb, off, fb);
   const sendB = (lsb: number, off: number, val: number) => onUpdatePatch((p) => p, [lsb, off, [val]]);
@@ -28,243 +36,35 @@ export const PedalGkView: React.FC<PedalGkViewProps> = ({ patch, onUpdatePatch, 
     onUpdatePatch((p) => ({ ...p, pedals: { ...p.pedals, [key]: val } }), [lsb, off, [val]]);
 
   const renderToggleRow = (title: string, addrs: Array<[number, number]>, labels: readonly string[]) => (
-    <div className="space-y-1.5">
-      <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400">{title}</div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-        {addrs.map(([lsb, off], i) => {
-          const on = readB(lsb, off, 0) === 1;
-          return (
-            <button
-              key={`${lsb}-${off}`}
-              onClick={() => sendB(lsb, off, on ? 0 : 1)}
-              className={`px-2 py-1 rounded-md border text-[10px] font-bold uppercase tracking-wider cursor-pointer transition ${
-                on
-                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                  : 'bg-[#0d1016] border-[#283040] text-slate-500 hover:text-slate-300'
-              }`}
-            >
-              {labels[i]}
-            </button>
-          );
-        })}
-      </div>
-    </div>
+    <PedalToggleRow
+      title={title}
+      labels={labels}
+      values={addrs.map(([lsb, off]) => readB(lsb, off, 0) === 1)}
+      onToggle={(i, next) => sendB(addrs[i][0], addrs[i][1], next ? 1 : 0)}
+    />
   );
 
   const renderExpSubParams = (
     fn: number,
     baseOff: number,
     modCtrlAddr: [number, number]
-  ) => {
-    switch (fn) {
-      case 2: // Tone Volume
-        return renderToggleRow(
-          'Active Sources',
-          [
-            [0x00, baseOff],
-            [0x00, baseOff + 1],
-            [0x00, baseOff + 2],
-            [0x00, baseOff + 3],
-          ],
-          SOURCE_LABELS
-        );
-      case 3: // Pitch Bend
-        return (
-          <div className="space-y-2.5">
-            <div className="flex justify-center">
-              <RotaryKnob
-                label="Bend Depth"
-                value={Math.max(12, Math.min(36, readB(0x00, baseOff + 4, 24)))}
-                min={12}
-                max={36}
-                defaultValue={24}
-                displayValue={`${readB(0x00, baseOff + 4, 24) - 24 > 0 ? '+' : ''}${readB(0x00, baseOff + 4, 24) - 24}`}
-                color="#06b6d4"
-                size={54}
-                onChange={(v) => sendB(0x00, baseOff + 4, v)}
-              />
-            </div>
-            {renderToggleRow(
-              'Active Sources',
-              [
-                [0x00, baseOff + 5],
-                [0x00, baseOff + 6],
-                [0x00, baseOff + 7],
-              ],
-              ['PCM 1', 'PCM 2', 'MODEL']
-            )}
-          </div>
-        );
-      case 4: // Modulation
-        return (
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-start gap-5">
-              <RotaryKnob
-                label="Min"
-                value={readB(0x00, baseOff + 8, 0)}
-                min={0}
-                max={127}
-                defaultValue={0}
-                displayValue={`${Math.round((readB(0x00, baseOff + 8, 0) * 100) / 127)}`}
-                color="#06b6d4"
-                size={54}
-                onChange={(v) => sendB(0x00, baseOff + 8, v)}
-              />
-              <RotaryKnob
-                label="Max"
-                value={readB(0x00, baseOff + 9, 127)}
-                min={0}
-                max={127}
-                defaultValue={127}
-                displayValue={`${Math.round((readB(0x00, baseOff + 9, 127) * 100) / 127)}`}
-                color="#3b82f6"
-                size={54}
-                onChange={(v) => sendB(0x00, baseOff + 9, v)}
-              />
-            </div>
-            {renderToggleRow(
-              'Active Sources',
-              [
-                [0x00, baseOff + 10],
-                [0x00, baseOff + 11],
-              ],
-              ['PCM 1', 'PCM 2']
-            )}
-          </div>
-        );
-      case 5: // Cross Fader
-        return (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {SOURCE_LABELS.map((lbl, i) => (
-              <div key={lbl} className="flex flex-col gap-0.5">
-                <span className="text-[9px] font-bold uppercase text-slate-400">{lbl}</span>
-                <StudioSelect
-                  value={readB(0x00, baseOff + 12 + i, 0)}
-                  onValueChange={(v) => sendB(0x00, baseOff + 12 + i, Number(v))}
-                  className="bg-[#0d1016] border border-[#2d374a] rounded-md px-1.5 py-1 text-[11px] font-semibold text-white"
-                >
-                  {CROSS_FADER_OPTS.map((opt, oi) => (
-                    <option key={opt} value={oi}>
-                      {opt}
-                    </option>
-                  ))}
-                </StudioSelect>
-              </div>
-            ))}
-          </div>
-        );
-      case 6: // Delay Level
-        return (
-          <div className="flex items-center justify-start gap-5">
-            <RotaryKnob
-              label="Delay Min"
-              value={readB(0x00, baseOff + 16, 0)}
-              min={0}
-              max={120}
-              defaultValue={0}
-              color="#10b981"
-              size={54}
-              onChange={(v) => sendB(0x00, baseOff + 16, v)}
-            />
-            <RotaryKnob
-              label="Delay Max"
-              value={readB(0x00, baseOff + 17, 100)}
-              min={0}
-              max={120}
-              defaultValue={100}
-              color="#10b981"
-              size={54}
-              onChange={(v) => sendB(0x00, baseOff + 17, v)}
-            />
-          </div>
-        );
-      case 7: // Reverb Level
-        return (
-          <div className="flex items-center justify-start gap-5">
-            <RotaryKnob
-              label="Reverb Min"
-              value={readB(0x00, baseOff + 18, 0)}
-              min={0}
-              max={100}
-              defaultValue={0}
-              color="#8b5cf6"
-              size={54}
-              onChange={(v) => sendB(0x00, baseOff + 18, v)}
-            />
-            <RotaryKnob
-              label="Reverb Max"
-              value={readB(0x00, baseOff + 19, 100)}
-              min={0}
-              max={100}
-              defaultValue={100}
-              color="#8b5cf6"
-              size={54}
-              onChange={(v) => sendB(0x00, baseOff + 19, v)}
-            />
-          </div>
-        );
-      case 8: // Chorus Level
-        return (
-          <div className="flex items-center justify-start gap-5">
-            <RotaryKnob
-              label="Chorus Min"
-              value={readB(0x00, baseOff + 20, 0)}
-              min={0}
-              max={100}
-              defaultValue={0}
-              color="#3b82f6"
-              size={54}
-              onChange={(v) => sendB(0x00, baseOff + 20, v)}
-            />
-            <RotaryKnob
-              label="Chorus Max"
-              value={readB(0x00, baseOff + 21, 100)}
-              min={0}
-              max={100}
-              defaultValue={100}
-              color="#3b82f6"
-              size={54}
-              onChange={(v) => sendB(0x00, baseOff + 21, v)}
-            />
-          </div>
-        );
-      case 9: // MOD Control
-        return (
-          <div className="flex items-center justify-start gap-5">
-            <RotaryKnob
-              label="MOD Min"
-              value={readB(modCtrlAddr[0], modCtrlAddr[1], 0)}
-              min={0}
-              max={100}
-              defaultValue={0}
-              color="#f97316"
-              size={54}
-              onChange={(v) => sendB(modCtrlAddr[0], modCtrlAddr[1], v)}
-            />
-            <RotaryKnob
-              label="MOD Max"
-              value={readB(modCtrlAddr[0], modCtrlAddr[1] + 1, 100)}
-              min={0}
-              max={100}
-              defaultValue={100}
-              color="#f97316"
-              size={54}
-              onChange={(v) => sendB(modCtrlAddr[0], modCtrlAddr[1] + 1, v)}
-            />
-          </div>
-        );
-      default:
-        return null;
-    }
-  };
+  ) => (
+    <ExpPedalSubParams
+      kind={PATCH_EXP_FN_KINDS[fn] ?? 'none'}
+      readRelByte={(rel, fb = 0) => readB(0x00, baseOff + rel, fb)}
+      writeRelByte={(rel, val) => sendB(0x00, baseOff + rel, val)}
+      readModCtrlByte={(delta, fb) => readB(modCtrlAddr[0], modCtrlAddr[1] + delta, fb)}
+      writeModCtrlByte={(delta, val) => sendB(modCtrlAddr[0], modCtrlAddr[1] + delta, val)}
+    />
+  );
 
   const renderToneSwMatrix = (
     offAddrs: Array<[number, number]>,
     onAddrs: Array<[number, number]>
   ) => (
     <div className="space-y-2 pt-1">
-      {renderToggleRow("When 'OFF'", offAddrs, SOURCE_LABELS)}
-      {renderToggleRow("When 'ON'", onAddrs, SOURCE_LABELS)}
+      {renderToggleRow("When 'OFF'", offAddrs, PEDAL_SOURCE_LABELS)}
+      {renderToggleRow("When 'ON'", onAddrs, PEDAL_SOURCE_LABELS)}
     </div>
   );
 

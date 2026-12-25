@@ -21,10 +21,10 @@ import { GR55Patch } from '../core/patchModel';
 import { SavedBlockPreset } from '../core/blockPresets';
 import { CommunityPatchEntry } from '../core/communityLibrary';
 import {
+  compilePatchFilter,
   FilterChip,
   FilterField,
   getPatchFavKey,
-  matchesPatchFilters,
   SortDir,
   SortKey,
 } from '../core/patchFilters';
@@ -36,6 +36,7 @@ import { BlockPresetsManagerTab } from './BlockPresetsManagerTab';
 import { CommunityLibraryPanel } from './CommunityLibraryPanel';
 import { PatchFilterBar } from './PatchFilterBar';
 import { PatchContextMenu } from './PatchContextMenu';
+import { PatchDnaCells } from './PatchDnaCells';
 
 type ManagerTab = 'user' | 'imported' | 'presets';
 type LibrarySubTab = 'mine' | 'community';
@@ -93,22 +94,6 @@ interface PatchManagerViewProps {
 
 const slotLabel = (idx: number) =>
   `U${String(Math.floor(idx / 3) + 1).padStart(2, '0')}-${(idx % 3) + 1}`;
-
-const FX_PILL_STYLES: Readonly<Record<string, string>> = {
-  MFX: 'bg-amber-500/15 border-amber-500/35 text-amber-300',
-  MOD: 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300',
-  DLY: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
-  REV: 'bg-purple-500/15 border-purple-500/35 text-purple-300',
-  CHO: 'bg-blue-500/15 border-blue-500/35 text-blue-300',
-  EQ: 'bg-yellow-500/15 border-yellow-500/35 text-yellow-300',
-};
-
-const FX_SHORT_META: Readonly<Record<string, { short: string; title: string }>> = {
-  DLY: { short: 'DL', title: 'Delay' },
-  REV: { short: 'RV', title: 'Reverb' },
-  CHO: { short: 'CH', title: 'Chorus' },
-  EQ: { short: 'EQ', title: 'Master EQ' },
-};
 
 export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   userPatches,
@@ -187,6 +172,9 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   const list = tab === 'user' ? userPatches : importedPatches;
   const selectedIds = tab === 'user' ? selectedUserIds : selectedImportedIds;
   const setSelectedIds = tab === 'user' ? setSelectedUserIds : setSelectedImportedIds;
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedUserSet = useMemo(() => new Set(selectedUserIds), [selectedUserIds]);
+  const selectedImportedSet = useMemo(() => new Set(selectedImportedIds), [selectedImportedIds]);
 
   const dnaMap = useMemo(() => {
     const map = new Map<string, PatchDnaSummary>();
@@ -255,27 +243,23 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   };
 
   const filtered = useMemo(() => {
+    const predicate = compilePatchFilter(query, chips, onlyFavorites);
     const base = list.filter((p) => {
-      if (onlySelected && !selectedIds.includes(p.id)) return false;
-      return matchesPatchFilters(
-        {
-          name: p.name,
-          bankLabel: p.bankLabel,
-          note: patchDescriptions[getPatchDescKey(p)] ?? '',
-          dna: dnaMap.get(p.id) ?? null,
-          isFavorite: favorites.has(getPatchFavKey(p)),
-        },
-        query,
-        chips,
-        onlyFavorites
-      );
+      if (onlySelected && !selectedSet.has(p.id)) return false;
+      return predicate({
+        name: p.name,
+        bankLabel: p.bankLabel,
+        note: patchDescriptions[getPatchDescKey(p)] ?? '',
+        dna: dnaMap.get(p.id) ?? null,
+        isFavorite: favorites.has(getPatchFavKey(p)),
+      });
     });
     const mult = sortDir === 'asc' ? 1 : -1;
     return base.sort((a, b) => {
       if (sortKey === 'name') return a.name.localeCompare(b.name) * mult;
-      return a.bankLabel.localeCompare(b.bankLabel) * mult;
+      return a.bankLabel.localeCompare(b.bankLabel, undefined, { numeric: true }) * mult;
     });
-  }, [list, query, chips, onlyFavorites, onlySelected, selectedIds, patchDescriptions, dnaMap, favorites, sortKey, sortDir]);
+  }, [list, query, chips, onlyFavorites, onlySelected, selectedSet, patchDescriptions, dnaMap, favorites, sortKey, sortDir]);
 
   const isBusy = transfer.mode !== 'idle';
   const progressPct = transfer.total > 0 ? Math.round((transfer.current / transfer.total) * 100) : 0;
@@ -295,8 +279,8 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   };
 
   const selectedUserPatches = useMemo(
-    () => userPatches.filter((p) => selectedUserIds.includes(p.id)),
-    [userPatches, selectedUserIds]
+    () => userPatches.filter((p) => selectedUserSet.has(p.id)),
+    [userPatches, selectedUserSet]
   );
 
   const selectedUserIndices = useMemo(
@@ -308,8 +292,8 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   );
 
   const selectedImportedPatches = useMemo(
-    () => importedPatches.filter((p) => selectedImportedIds.includes(p.id)),
-    [importedPatches, selectedImportedIds]
+    () => importedPatches.filter((p) => selectedImportedSet.has(p.id)),
+    [importedPatches, selectedImportedSet]
   );
 
   const handleInspect = async (userIndex: number) => {
@@ -809,21 +793,10 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
               <tbody className="divide-y divide-[#1f2634] text-xs">
                 {filtered.map((p, idx) => {
                   const isActive = p.id === activePatchId;
-                  const checked = selectedIds.includes(p.id);
+                  const checked = selectedSet.has(p.id);
                   const dna = dnaMap.get(p.id);
                   const desc = patchDescriptions[getPatchDescKey(p)] ?? '';
                   const isConfirmingRowDel = confirmDeleteRowId === p.id;
-                  const hasAnySource = Boolean(
-                    dna &&
-                      (dna.hasPcm1 ||
-                        dna.hasPcm2 ||
-                        dna.hasModeling ||
-                        dna.hasNormalPu ||
-                        dna.hasAltTuning)
-                  );
-                  const hasAnyMainBlock = Boolean(
-                    dna && (dna.hasAmp || dna.hasMod || dna.hasMfx)
-                  );
                   return (
                     <tr
                       key={p.id}
@@ -890,113 +863,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
                         {p.name}
                       </td>
                       {dna ? (
-                        <>
-                          {/* Sources: strict order PCM1 -> PCM2 -> MODELING -> PU -> ALT */}
-                          <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
-                            {hasAnySource ? (
-                              <div className="flex flex-nowrap items-center justify-center gap-1 min-w-0">
-                                {dna.hasPcm1 && (
-                                  <span
-                                    title={`PCM 1: ${dna.pcm1Name}`}
-                                    className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 min-w-0 shrink truncate"
-                                  >
-                                    {dna.pcm1Short}
-                                  </span>
-                                )}
-                                {dna.hasPcm2 && (
-                                  <span
-                                    title={`PCM 2: ${dna.pcm2Name}`}
-                                    className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-purple-500/15 border border-purple-500/30 text-purple-300 min-w-0 shrink truncate"
-                                  >
-                                    {dna.pcm2Short}
-                                  </span>
-                                )}
-                                {dna.hasModeling && (
-                                  <span
-                                    title={`Modeling: ${dna.modelingLabel}`}
-                                    className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-orange-500/15 border border-orange-500/30 text-orange-300 min-w-0 shrink truncate"
-                                  >
-                                    {dna.modelingShort}
-                                  </span>
-                                )}
-                                {dna.hasNormalPu && (
-                                  <span
-                                    title="Normal Pickup ON"
-                                    className="px-1 py-0.5 rounded text-[8px] font-bold bg-yellow-500/15 border border-yellow-500/30 text-yellow-300 shrink-0"
-                                  >
-                                    PU
-                                  </span>
-                                )}
-                                {dna.hasAltTuning && (
-                                  <span
-                                    title={`Alt Tuning: ${dna.altTuningName}`}
-                                    className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/15 text-emerald-300 text-[9px] font-bold shrink-0"
-                                  >
-                                    {dna.altTuningName}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-600">—</span>
-                            )}
-                          </td>
-                          {/* AMP · MOD · MFX: strict order AMP -> MOD -> MFX */}
-                          <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
-                            {hasAnyMainBlock ? (
-                              <div className="flex flex-nowrap items-center justify-center gap-1 min-w-0">
-                                {dna.hasAmp && (
-                                  <span
-                                    title={`AMP: ${dna.ampName}`}
-                                    className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-orange-500/15 border border-orange-500/35 text-orange-200 min-w-0 shrink truncate"
-                                  >
-                                    {dna.ampName}
-                                  </span>
-                                )}
-                                {dna.hasMod && (
-                                  <span
-                                    title={`MOD: ${dna.modName}`}
-                                    className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 min-w-0 shrink truncate"
-                                  >
-                                    {dna.modName}
-                                  </span>
-                                )}
-                                {dna.hasMfx && (
-                                  <span
-                                    title={`MFX: ${dna.mfxName}`}
-                                    className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-amber-500/15 border border-amber-500/35 text-amber-300 min-w-0 shrink truncate"
-                                  >
-                                    {dna.mfxName}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-600">—</span>
-                            )}
-                          </td>
-                          {/* FX: strict order DL -> RV -> CH -> EQ */}
-                          <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
-                            {dna.fxTags.length > 0 ? (
-                              <div className="flex flex-nowrap items-center justify-center gap-0.5">
-                                {dna.fxTags.map((tag) => {
-                                  const fxMeta = FX_SHORT_META[tag];
-                                  return (
-                                    <span
-                                      key={tag}
-                                      title={fxMeta?.title ?? tag}
-                                      className={`px-1 py-0.5 rounded border text-[8px] font-bold uppercase shrink-0 ${
-                                        FX_PILL_STYLES[tag] ?? 'bg-slate-800 border-slate-700 text-slate-300'
-                                      }`}
-                                    >
-                                      {fxMeta?.short ?? tag}
-                                    </span>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-600">—</span>
-                            )}
-                          </td>
-                        </>
+                        <PatchDnaCells dna={dna} />
                       ) : (
                         <td colSpan={3} className="py-1.5 px-1.5 text-center whitespace-nowrap">
                           {tab === 'user' && midiState.connected && typeof p.userIndex === 'number' ? (
@@ -1019,7 +886,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
                         <input
                           type="text"
                           defaultValue={desc}
-                          key={`${p.id}-${desc}`}
+                          key={p.id}
                           maxLength={120}
                           placeholder="Add note..."
                           onBlur={(e) => {

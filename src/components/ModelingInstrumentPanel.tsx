@@ -1,5 +1,5 @@
 import React from 'react';
-import { GR55Patch, readSyxByte } from '../core/patchModel';
+import { EMPTY_SYX, GR55Patch, readSyxByte } from '../core/patchModel';
 import { RotaryKnob } from './RotaryKnob';
 import { StudioSelect } from './StudioSelect';
 
@@ -20,7 +20,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
   onUpdatePatch,
 }) => {
   const m = patch.modeling;
-  const buf = patch.rawSyx ?? new Uint8Array(1333);
+  const buf = patch.rawSyx ?? EMPTY_SYX;
 
   const readB = (off: number, fb = 0) => readSyxByte(buf, 0x10, off, fb);
   const sendB = (off: number, val: number) => onUpdatePatch((p) => p, [0x10, off, [val]]);
@@ -300,7 +300,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
               Analog GR Mode
             </span>
             <StudioSelect
-              value={Math.min(3, readB(0x4b, 0))}
+              value={Math.min(ANALOG_GR_MODES.length - 1, readB(0x4b, 0))}
               onValueChange={(v) => sendB(0x4b, Number(v))}
               className="bg-[#0d1016] border border-[#2d374a] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
             >

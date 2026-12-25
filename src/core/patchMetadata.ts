@@ -5,6 +5,7 @@ import {
   patchFromRawSyx,
   readSyxByte,
 } from './patchModel';
+import { readG5lSliceByte } from './g5lParser';
 
 const DESC_STORAGE_KEY = 'gr55-studio:patch-descriptions:v1';
 const IMPORTED_STORAGE_KEY = 'gr55-studio:imported-patches:v1';
@@ -172,64 +173,64 @@ function shortenPcmName(full: string): string {
   return full.replace(/^\d{3}\s+/, '').trim();
 }
 
-/**
- * Fast DNA summary extractor reading only the ~20 relevant SysEx bytes directly.
- * Safe for indexing thousands of community patches in a few milliseconds.
- */
-export function extractPatchDnaFromSyx(raw: Uint8Array): PatchDnaSummary {
+const dnaSyxCache = new WeakMap<Uint8Array, PatchDnaSummary>();
+
+function extractPatchDnaFromReader(
+  readByte: (lsb: number, offset: number, fallback?: number) => number
+): PatchDnaSummary {
   const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
-  const pcm1On = readSyxByte(raw, 0x20, 0x03, 1) === 0;
+  const pcm1On = readByte(0x20, 0x03, 1) === 0;
   const pcm1Idx = clamp(
-    readSyxByte(raw, 0x20, 0x01, 0) * 128 + readSyxByte(raw, 0x20, 0x02, 0),
+    readByte(0x20, 0x01, 0) * 128 + readByte(0x20, 0x02, 0),
     0,
     Math.max(0, GR55_DATA.pcmTones.length - 1)
   );
   const pcm1Name = GR55_DATA.pcmTones[pcm1Idx]?.name ?? '';
   const pcm1Short = shortenPcmName(pcm1Name) || pcm1Name;
 
-  const pcm2On = readSyxByte(raw, 0x21, 0x03, 1) === 0;
+  const pcm2On = readByte(0x21, 0x03, 1) === 0;
   const pcm2Idx = clamp(
-    readSyxByte(raw, 0x21, 0x01, 0) * 128 + readSyxByte(raw, 0x21, 0x02, 0),
+    readByte(0x21, 0x01, 0) * 128 + readByte(0x21, 0x02, 0),
     0,
     Math.max(0, GR55_DATA.pcmTones.length - 1)
   );
   const pcm2Name = GR55_DATA.pcmTones[pcm2Idx]?.name ?? '';
   const pcm2Short = shortenPcmName(pcm2Name) || pcm2Name;
 
-  const modCat = clamp(readSyxByte(raw, 0x10, 0x00, 0), 0, 3);
+  const modCat = clamp(readByte(0x10, 0x00, 0), 0, 3);
   const modTypes = getModelingTypesForCategory(modCat);
   const modTypeOffset = modCat === 0 ? 0x01 : modCat === 1 ? 0x02 : modCat === 2 ? 0x03 : 0x04;
-  const modTypeIdx = clamp(readSyxByte(raw, 0x10, modTypeOffset, 0), 0, Math.max(0, modTypes.length - 1));
-  const modelingOn = readSyxByte(raw, 0x10, 0x0a, 1) === 0;
+  const modTypeIdx = clamp(readByte(0x10, modTypeOffset, 0), 0, Math.max(0, modTypes.length - 1));
+  const modelingOn = readByte(0x10, 0x0a, 1) === 0;
   const modelingLabel = modTypes[modTypeIdx] ?? 'Modeling';
   const modelingShort = shortenModelingName(modelingLabel) || modelingLabel;
 
-  const normalPuOn = readSyxByte(raw, 0x02, 0x32, 1) === 0;
-  const ampOn = readSyxByte(raw, 0x07, 0x00, 0) === 1;
-  const ampIdx = clamp(readSyxByte(raw, 0x07, 0x01, 0), 0, Math.max(0, GR55_DATA.ampModels.length - 1));
+  const normalPuOn = readByte(0x02, 0x32, 1) === 0;
+  const ampOn = readByte(0x07, 0x00, 0) === 1;
+  const ampIdx = clamp(readByte(0x07, 0x01, 0), 0, Math.max(0, GR55_DATA.ampModels.length - 1));
   const ampName = GR55_DATA.ampModels[ampIdx] ?? '';
 
-  const modOn = readSyxByte(raw, 0x07, 0x15, 0) === 1;
-  const modIdx = clamp(readSyxByte(raw, 0x07, 0x16, 0), 0, Math.max(0, GR55_DATA.modTypes.length - 1));
+  const modOn = readByte(0x07, 0x15, 0) === 1;
+  const modIdx = clamp(readByte(0x07, 0x16, 0), 0, Math.max(0, GR55_DATA.modTypes.length - 1));
   const modName = GR55_DATA.modTypes[modIdx] ?? '';
 
-  const mfxOn = readSyxByte(raw, 0x03, 0x04, 0) === 1;
-  const mfxIdx = clamp(readSyxByte(raw, 0x03, 0x05, 0), 0, Math.max(0, GR55_DATA.mfxTypes.length - 1));
+  const mfxOn = readByte(0x03, 0x04, 0) === 1;
+  const mfxIdx = clamp(readByte(0x03, 0x05, 0), 0, Math.max(0, GR55_DATA.mfxTypes.length - 1));
   const mfxName = GR55_DATA.mfxTypes[mfxIdx] ?? '';
 
-  const altOn = readSyxByte(raw, 0x02, 0x34, 0) === 1;
+  const altOn = readByte(0x02, 0x34, 0) === 1;
   const altIdx = clamp(
-    readSyxByte(raw, 0x02, 0x35, 0),
+    readByte(0x02, 0x35, 0),
     0,
     Math.max(0, GR55_DATA.altTuningTypes.length - 1)
   );
   const altTuningName = GR55_DATA.altTuningTypes[altIdx] ?? 'ALT';
 
-  const dlyOn = readSyxByte(raw, 0x06, 0x05, 0) === 1;
-  const revOn = readSyxByte(raw, 0x06, 0x0c, 0) === 1;
-  const choOn = readSyxByte(raw, 0x06, 0x00, 0) === 1;
-  const eqOn = readSyxByte(raw, 0x06, 0x11, 0) === 1;
+  const dlyOn = readByte(0x06, 0x05, 0) === 1;
+  const revOn = readByte(0x06, 0x0c, 0) === 1;
+  const choOn = readByte(0x06, 0x00, 0) === 1;
+  const eqOn = readByte(0x06, 0x11, 0) === 1;
 
   const fxTags: string[] = [];
   if (dlyOn) fxTags.push('DLY');
@@ -277,6 +278,30 @@ export function extractPatchDnaFromSyx(raw: Uint8Array): PatchDnaSummary {
     fxTags,
     searchText,
   };
+}
+
+/**
+ * Fast DNA summary extractor reading only the ~20 relevant SysEx bytes directly,
+ * memoized by buffer identity via WeakMap.
+ */
+export function extractPatchDnaFromSyx(raw: Uint8Array): PatchDnaSummary {
+  const cached = dnaSyxCache.get(raw);
+  if (cached) return cached;
+  const summary = extractPatchDnaFromReader((lsb, offset, fb = 0) =>
+    readSyxByte(raw, lsb, offset, fb)
+  );
+  dnaSyxCache.set(raw, summary);
+  return summary;
+}
+
+/**
+ * Zero-copy DNA summary extractor reading directly from a 1223-byte .g5l slice
+ * without allocating a 1333B .syx buffer or recomputing checksums.
+ */
+export function extractPatchDnaFromG5lSlice(slice: Uint8Array): PatchDnaSummary {
+  return extractPatchDnaFromReader((lsb, offset, fb = 0) =>
+    readG5lSliceByte(slice, lsb, offset, fb)
+  );
 }
 
 /**

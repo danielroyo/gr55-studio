@@ -1,16 +1,17 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Save, X } from 'lucide-react';
 import { GR55Patch } from '../core/patchModel';
-import { PatchDiffSummary } from '../core/patchDiff';
+import { diffPatchBuffers } from '../core/patchDiff';
+import { applyPatchNameToSyx } from '../core/managerLibrary';
 import { StudioSelect } from './StudioSelect';
 
 interface WritePatchModalProps {
   patch: GR55Patch;
   userPatches: GR55Patch[];
   connected: boolean;
-  diffSummary?: PatchDiffSummary;
+  savedRawSyx?: Uint8Array | null;
   defaultTargetIndex?: number;
-  onConfirmWrite: (targetUserIndex: number, newName: string) => void;
+  onConfirmWrite: (targetUserIndex: number, newName: string, verifyAfterWrite?: boolean) => void;
   onClose: () => void;
 }
 
@@ -18,13 +19,42 @@ export const WritePatchModal: React.FC<WritePatchModalProps> = ({
   patch,
   userPatches,
   connected,
-  diffSummary,
+  savedRawSyx = null,
   defaultTargetIndex,
   onConfirmWrite,
   onClose,
 }) => {
   const [targetIdx, setTargetIdx] = useState<number>(patch.userIndex ?? defaultTargetIndex ?? 0);
   const [name, setName] = useState<string>(patch.name);
+  const [verifyAfterWrite, setVerifyAfterWrite] = useState<boolean>(true);
+
+  const { diffSummary, diffHeader } = useMemo(() => {
+    if (!patch.rawSyx || patch.rawSyx.length < 1333) {
+      return { diffSummary: undefined, diffHeader: 'Changes to write' };
+    }
+    const candidateSyx = applyPatchNameToSyx(patch.rawSyx, name);
+    const isSameUserSlot = typeof patch.userIndex === 'number' && targetIdx === patch.userIndex;
+    const targetSlot = userPatches.find((u) => u.userIndex === targetIdx);
+
+    if (isSameUserSlot && savedRawSyx) {
+      return {
+        diffSummary: diffPatchBuffers(savedRawSyx, candidateSyx),
+        diffHeader: 'Changes to write',
+      };
+    }
+
+    if (targetSlot?.rawSyx && targetSlot.rawSyx.length >= 1333) {
+      return {
+        diffSummary: diffPatchBuffers(targetSlot.rawSyx, candidateSyx),
+        diffHeader: `Changes vs. ${targetSlot.bankLabel}`,
+      };
+    }
+
+    return {
+      diffSummary: diffPatchBuffers(savedRawSyx, candidateSyx),
+      diffHeader: 'Changes to write',
+    };
+  }, [patch.rawSyx, patch.userIndex, name, targetIdx, userPatches, savedRawSyx]);
 
   return (
     <div
@@ -84,7 +114,9 @@ export const WritePatchModal: React.FC<WritePatchModalProps> = ({
           {diffSummary && diffSummary.entries.length > 0 && (
             <div className="rounded-lg bg-[#0d1016] border border-[#283040] overflow-hidden">
               <div className="px-3 py-1.5 border-b border-[#222938] flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-cyan-300">
-                <span>Changes to write ({diffSummary.entries.length})</span>
+                <span>
+                  {diffHeader} ({diffSummary.entries.length})
+                </span>
               </div>
               <div className="max-h-36 overflow-y-auto divide-y divide-[#1b2230]">
                 {diffSummary.entries.map((entry, idx) => (
@@ -119,20 +151,37 @@ export const WritePatchModal: React.FC<WritePatchModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-[#283040] bg-[#11151d]">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-xs font-semibold text-slate-300 bg-[#1c222e] hover:bg-[#252d3d] border border-[#2f394d] cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={() => onConfirmWrite(targetIdx, name.trim() || 'Init Patch')}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider text-white bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-lg shadow-orange-500/25 cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5" />
-            Write to Slot
-          </button>
+        <div className="flex items-center justify-between gap-2 px-5 py-3 border-t border-[#283040] bg-[#11151d]">
+          <div>
+            {connected && (
+              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={verifyAfterWrite}
+                  onChange={(e) => setVerifyAfterWrite(e.target.checked)}
+                  className="accent-cyan-500 cursor-pointer"
+                />
+                <span>Verify Flash after Write</span>
+              </label>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg text-xs font-semibold text-slate-300 bg-[#1c222e] hover:bg-[#252d3d] border border-[#2f394d] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={() =>
+                onConfirmWrite(targetIdx, name.trim() || 'Init Patch', connected && verifyAfterWrite)
+              }
+              className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider text-white bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-lg shadow-orange-500/25 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Write to Slot
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface RotaryKnobProps {
   label: string;
@@ -23,11 +23,33 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   displayValue,
   onChange,
 }) => {
+  const knobRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startY: number; startVal: number } | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const clamped = Math.max(min, Math.min(max, value));
   const norm = max === min ? 0 : (clamped - min) / (max - min);
+
+  const stateRef = useRef({ clamped, min, max, onChange });
+  stateRef.current = { clamped, min, max, onChange };
+
+  useEffect(() => {
+    const el = knobRef.current;
+    if (!el) return;
+    const handleNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const s = stateRef.current;
+      const step = e.shiftKey ? 1 : Math.max(1, Math.round((s.max - s.min) / 50));
+      const delta = e.deltaY < 0 ? step : -step;
+      const next = Math.max(s.min, Math.min(s.max, s.clamped + delta));
+      if (next !== s.clamped) {
+        s.onChange(next);
+      }
+    };
+    el.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleNativeWheel);
+  }, []);
 
   const strokeWidth = size >= 52 ? 4 : 3;
   const radius = (size - strokeWidth * 2) / 2;
@@ -65,8 +87,13 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
     const dy = dragRef.current.startY - e.clientY;
     const range = max - min;
     const sensitivity = e.shiftKey ? 400 : 140;
-    const next = Math.round(dragRef.current.startVal + (dy / sensitivity) * range);
-    onChange(Math.max(min, Math.min(max, next)));
+    const next = Math.max(
+      min,
+      Math.min(max, Math.round(dragRef.current.startVal + (dy / sensitivity) * range))
+    );
+    if (next !== clamped) {
+      onChange(next);
+    }
   };
 
   const handlePointerUp = () => {
@@ -74,11 +101,39 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
     setDragging(false);
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const coarse = e.shiftKey ? 1 : Math.max(1, Math.round((max - min) / 10));
+    let next: number | null = null;
+    switch (e.key) {
+      case 'ArrowUp':
+      case 'ArrowRight':
+        next = clamped + 1;
+        break;
+      case 'ArrowDown':
+      case 'ArrowLeft':
+        next = clamped - 1;
+        break;
+      case 'PageUp':
+        next = clamped + coarse;
+        break;
+      case 'PageDown':
+        next = clamped - coarse;
+        break;
+      case 'Home':
+        next = min;
+        break;
+      case 'End':
+        next = max;
+        break;
+      default:
+        return;
+    }
     e.preventDefault();
-    const step = e.shiftKey ? 1 : Math.max(1, Math.round((max - min) / 50));
-    const delta = e.deltaY < 0 ? step : -step;
-    onChange(Math.max(min, Math.min(max, clamped + delta)));
+    e.stopPropagation();
+    const bounded = Math.max(min, Math.min(max, next));
+    if (bounded !== clamped) {
+      onChange(bounded);
+    }
   };
 
   return (
@@ -89,6 +144,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         </span>
       )}
       <div
+        ref={knobRef}
         role="slider"
         aria-label={label}
         aria-valuemin={min}
@@ -98,9 +154,14 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onDoubleClick={() => onChange(defaultValue)}
-        onWheel={handleWheel}
-        className={`relative flex items-center justify-center cursor-ns-resize rounded-full transition-transform ${
+        onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
+        onDoubleClick={() => {
+          const def = Math.max(min, Math.min(max, defaultValue));
+          if (def !== clamped) onChange(def);
+        }}
+        onKeyDown={handleKeyDown}
+        className={`relative flex items-center justify-center cursor-ns-resize rounded-full transition-transform focus:outline-none focus:ring-1 focus:ring-cyan-500/60 ${
           dragging ? 'scale-105' : ''
         }`}
         style={{ width: size, height: size }}

@@ -52,7 +52,18 @@ export const SystemView: React.FC<SystemViewProps> = ({
 }) => {
   const [tab, setTab] = useState<SystemTab>('setup');
   const [selectedGkSlot, setSelectedGkSlot] = useState<number>(setup.gkSetSelect);
+  const syncedGkSlotOnceRef = useRef(false);
   const sysFileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (coreLoaded && !syncedGkSlotOnceRef.current) {
+      syncedGkSlotOnceRef.current = true;
+      setSelectedGkSlot(setup.gkSetSelect);
+    }
+    if (!coreLoaded) {
+      syncedGkSlotOnceRef.current = false;
+    }
+  }, [coreLoaded, setup.gkSetSelect]);
 
   useEffect(() => {
     if (tab === 'gk') {

@@ -251,11 +251,15 @@ export interface PedalGkState {
   gkS2Fn: number; // 00:7F
 }
 
+export type MidiFrame = [lsb: number, offset: number, bytes: number[]];
+
+export const EMPTY_SYX: Uint8Array = new Uint8Array(1333);
+
 export interface GR55Patch {
   id: string;
   bankLabel: string;
   userIndex?: number; // 0..296
-  presetIndex?: number; // 0..269 (LEAD 0..89, RHYTHM 90..179, OTHER 180..269)
+  presetIndex?: number; // 0..359 (LEAD 0..119, RHYTHM 120..239, OTHER 240..359)
   name: string;
   category: string;
   mode: 'GUITAR' | 'BASS';

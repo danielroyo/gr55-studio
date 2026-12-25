@@ -1,5 +1,5 @@
 import React from 'react';
-import { GR55Patch, readSyxByte } from '../core/patchModel';
+import { EMPTY_SYX, GR55Patch, readSyxByte } from '../core/patchModel';
 import { decodeNibblePair, encodeNibblePair } from '../core/sysex';
 import { RotaryKnob } from './RotaryKnob';
 import { StudioSelect } from './StudioSelect';
@@ -90,7 +90,7 @@ export const PcmSynthPanel: React.FC<PcmSynthPanelProps> = ({
 }) => {
   const chLsb = channel === 'pcm1' ? 0x20 : 0x21;
   const filterLsb = channel === 'pcm1' ? 0x30 : 0x31;
-  const buf = patch.rawSyx ?? new Uint8Array(1333);
+  const buf = patch.rawSyx ?? EMPTY_SYX;
 
   const readB = (off: number, fb = 64) => readSyxByte(buf, filterLsb, off, fb);
   const sendB = (off: number, val: number) => onUpdatePatch((p) => p, [filterLsb, off, [val]]);

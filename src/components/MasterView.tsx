@@ -1,5 +1,5 @@
 import React from 'react';
-import { GR55_DATA, GR55Patch, readSyxByte } from '../core/patchModel';
+import { EMPTY_SYX, GR55_DATA, GR55Patch, readSyxByte } from '../core/patchModel';
 import { SystemOverrideInfo } from '../core/systemModel';
 import { encodeNibblePair } from '../core/sysex';
 import { RotaryKnob } from './RotaryKnob';
@@ -14,7 +14,7 @@ interface MasterViewProps {
 const VLINK_CTRL_OPTS = ['OFF', 'Color Cb', 'Color Cr', 'Bright', 'Play Speed'] as const;
 
 export const MasterView: React.FC<MasterViewProps> = ({ patch, onUpdatePatch, systemOverrides }) => {
-  const buf = patch.rawSyx ?? new Uint8Array(1333);
+  const buf = patch.rawSyx ?? EMPTY_SYX;
   const readB = (off: number, fb = 0) => readSyxByte(buf, 0x02, off, fb);
   const sendB = (off: number, val: number) => onUpdatePatch((p) => p, [0x02, off, [val]]);
 

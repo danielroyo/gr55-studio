@@ -15,13 +15,14 @@ import {
 } from 'lucide-react';
 import { CommunityPatchEntry } from '../core/communityLibrary';
 import {
+  compilePatchFilter,
   FilterChip,
   FilterField,
-  matchesPatchFilters,
   SortDir,
   SortKey,
 } from '../core/patchFilters';
 import { PatchContextMenu } from './PatchContextMenu';
+import { PatchDnaCells } from './PatchDnaCells';
 import { PatchFilterBar } from './PatchFilterBar';
 import { StudioSelect } from './StudioSelect';
 
@@ -47,20 +48,6 @@ interface CommunityLibraryPanelProps {
 }
 
 const PAGE_SIZE_OPTIONS = [50, 100, 250, 500] as const;
-
-const FX_PILL_STYLES: Readonly<Record<string, string>> = {
-  DLY: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
-  REV: 'bg-purple-500/15 border-purple-500/35 text-purple-300',
-  CHO: 'bg-blue-500/15 border-blue-500/35 text-blue-300',
-  EQ: 'bg-yellow-500/15 border-yellow-500/35 text-yellow-300',
-};
-
-const FX_SHORT_META: Readonly<Record<string, { short: string; title: string }>> = {
-  DLY: { short: 'DL', title: 'Delay' },
-  REV: { short: 'RV', title: 'Reverb' },
-  CHO: { short: 'CH', title: 'Chorus' },
-  EQ: { short: 'EQ', title: 'Master EQ' },
-};
 
 export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
   entries,
@@ -148,38 +135,36 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
     setPage(0);
   };
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
   const filtered = useMemo(() => {
+    const predicate = compilePatchFilter(query, chips, onlyFavorites);
     const base = entries.filter((e) => {
-      if (onlySelected && !selectedIds.includes(e.id)) return false;
-      return matchesPatchFilters(
-        {
-          name: e.name,
-          bankLabel: e.bankLabel,
-          category: e.category,
-          sourceFile: e.sourceFile,
-          dna: e.dna,
-          isFavorite: favorites.has(e.id),
-        },
-        query,
-        chips,
-        onlyFavorites
-      );
+      if (onlySelected && !selectedSet.has(e.id)) return false;
+      return predicate({
+        name: e.name,
+        bankLabel: e.bankLabel,
+        category: e.category,
+        sourceFile: e.sourceFile,
+        dna: e.dna,
+        isFavorite: favorites.has(e.id),
+      });
     });
     const mult = sortDir === 'asc' ? 1 : -1;
     return base.sort((a, b) => {
       if (sortKey === 'name') return a.name.localeCompare(b.name) * mult;
       if (sortKey === 'category') return a.category.localeCompare(b.category) * mult;
-      return a.bankLabel.localeCompare(b.bankLabel) * mult;
+      return a.bankLabel.localeCompare(b.bankLabel, undefined, { numeric: true }) * mult;
     });
-  }, [entries, onlySelected, selectedIds, query, chips, onlyFavorites, favorites, sortKey, sortDir]);
+  }, [entries, onlySelected, selectedSet, query, chips, onlyFavorites, favorites, sortKey, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages - 1);
   const pageItems = filtered.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
   const selectedEntries = useMemo(
-    () => entries.filter((e) => selectedIds.includes(e.id)),
-    [entries, selectedIds]
+    () => entries.filter((e) => selectedSet.has(e.id)),
+    [entries, selectedSet]
   );
 
   const toggleSelect = (id: string, pageIdx: number, shiftKey: boolean) => {
@@ -356,12 +341,9 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
           <tbody className="divide-y divide-[#1f2634] text-xs">
             {pageItems.map((entry, idx) => {
               const isActive = entry.id === activePatchId;
-              const checked = selectedIds.includes(entry.id);
+              const checked = selectedSet.has(entry.id);
               const isFav = favorites.has(entry.id);
               const { dna } = entry;
-              const hasAnySource =
-                dna.hasPcm1 || dna.hasPcm2 || dna.hasModeling || dna.hasNormalPu || dna.hasAltTuning;
-              const hasAnyMainBlock = dna.hasAmp || dna.hasMod || dna.hasMfx;
 
               return (
                 <tr
@@ -410,108 +392,7 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
                   <td className="py-1.5 px-1.5 font-semibold text-left truncate whitespace-nowrap" title={entry.name}>
                     {entry.name}
                   </td>
-                  <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
-                    {hasAnySource ? (
-                      <div className="flex flex-nowrap items-center justify-center gap-1 min-w-0">
-                        {dna.hasPcm1 && (
-                          <span
-                            title={`PCM 1: ${dna.pcm1Name}`}
-                            className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 min-w-0 shrink truncate"
-                          >
-                            {dna.pcm1Short}
-                          </span>
-                        )}
-                        {dna.hasPcm2 && (
-                          <span
-                            title={`PCM 2: ${dna.pcm2Name}`}
-                            className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-purple-500/15 border border-purple-500/30 text-purple-300 min-w-0 shrink truncate"
-                          >
-                            {dna.pcm2Short}
-                          </span>
-                        )}
-                        {dna.hasModeling && (
-                          <span
-                            title={`Modeling: ${dna.modelingLabel}`}
-                            className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-orange-500/15 border border-orange-500/30 text-orange-300 min-w-0 shrink truncate"
-                          >
-                            {dna.modelingShort}
-                          </span>
-                        )}
-                        {dna.hasNormalPu && (
-                          <span
-                            title="Normal Pickup ON"
-                            className="px-1 py-0.5 rounded text-[8px] font-bold bg-yellow-500/15 border border-yellow-500/30 text-yellow-300 shrink-0"
-                          >
-                            PU
-                          </span>
-                        )}
-                        {dna.hasAltTuning && (
-                          <span
-                            title={`Alt Tuning: ${dna.altTuningName}`}
-                            className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/15 text-emerald-300 text-[9px] font-bold shrink-0"
-                          >
-                            {dna.altTuningName}
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="text-[10px] text-slate-600">—</span>
-                    )}
-                  </td>
-                  <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
-                    {hasAnyMainBlock ? (
-                      <div className="flex flex-nowrap items-center justify-center gap-1 min-w-0">
-                        {dna.hasAmp && (
-                          <span
-                            title={`AMP: ${dna.ampName}`}
-                            className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-orange-500/15 border border-orange-500/35 text-orange-200 min-w-0 shrink truncate"
-                          >
-                            {dna.ampName}
-                          </span>
-                        )}
-                        {dna.hasMod && (
-                          <span
-                            title={`MOD: ${dna.modName}`}
-                            className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 min-w-0 shrink truncate"
-                          >
-                            {dna.modName}
-                          </span>
-                        )}
-                        {dna.hasMfx && (
-                          <span
-                            title={`MFX: ${dna.mfxName}`}
-                            className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-amber-500/15 border border-amber-500/35 text-amber-300 min-w-0 shrink truncate"
-                          >
-                            {dna.mfxName}
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="text-[10px] text-slate-600">—</span>
-                    )}
-                  </td>
-                  <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
-                    {dna.fxTags.length > 0 ? (
-                      <div className="flex flex-nowrap items-center justify-center gap-0.5">
-                        {dna.fxTags.map((tag) => {
-                          const fxMeta = FX_SHORT_META[tag];
-                          return (
-                            <span
-                              key={tag}
-                              title={fxMeta?.title ?? tag}
-                              className={`px-1 py-0.5 rounded border text-[8px] font-bold uppercase shrink-0 ${
-                                FX_PILL_STYLES[tag] ?? 'bg-slate-800 border-slate-700 text-slate-300'
-                              }`}
-                            >
-                              {fxMeta?.short ?? tag}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <span className="text-[10px] text-slate-600">—</span>
-                    )}
-                  </td>
+                  <PatchDnaCells dna={dna} />
                   <td
                     className="py-1.5 px-1.5 text-left whitespace-nowrap truncate"
                     title={entry.sourceFile ? `${entry.category} · ${entry.sourceFile}` : entry.category}
@@ -619,26 +500,21 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
         </div>
       </div>
 
-      {/* Right-click Context Menu for Community patches */}
+      {/* Right-click Context Menu for Community patches (typed, zero `as never`) */}
       {contextMenu && (
         <PatchContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          patch={{
-            id: contextMenu.entry.id,
-            bankLabel: contextMenu.entry.bankLabel,
-            name: contextMenu.entry.name,
-            category: 'COM',
-          } as never}
+          patch={contextMenu.entry}
           copiedPatchName={null}
           onClose={() => setContextMenu(null)}
-          onLoadAudition={() => onAudition(contextMenu.entry)}
-          onOpenEditor={() => onEditInStudio(contextMenu.entry)}
-          onCopy={() => onCopyCommunity(contextMenu.entry)}
+          onLoadAudition={onAudition}
+          onOpenEditor={onEditInStudio}
+          onCopy={onCopyCommunity}
           onPaste={() => {}}
-          onWrite={() => onWriteCommunity(contextMenu.entry)}
-          onSaveToManager={() => onSaveOneToLibrary(contextMenu.entry)}
-          onExportSyx={() => onExportOneSyx(contextMenu.entry)}
+          onWrite={onWriteCommunity}
+          onSaveToManager={onSaveOneToLibrary}
+          onExportSyx={onExportOneSyx}
         />
       )}
     </div>

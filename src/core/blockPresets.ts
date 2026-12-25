@@ -215,7 +215,9 @@ export function describeBlockPreset(preset: SavedBlockPreset): string {
     }
     case 'mfx': {
       const type = GR55_DATA.mfxTypes[b0[1] ?? 0] ?? `MFX #${b0[1] ?? 0}`;
-      return `${type} • Lvl ${b0[2] ?? 0}`;
+      const panRaw = b0[2] ?? 50;
+      const panStr = panRaw === 50 ? 'C' : panRaw < 50 ? `L${50 - panRaw}` : `R${panRaw - 50}`;
+      return `${type} • Pan ${panStr}`;
     }
     case 'delay': {
       const type = GR55_DATA.delayTypes[b0[1] ?? 0] ?? `DLY #${b0[1] ?? 0}`;

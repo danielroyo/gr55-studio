@@ -60,7 +60,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose }) => {
                 ['Ctrl + S', 'Write Patch'],
                 ['Ctrl + Z / Y', 'Undo / Redo'],
                 ['Ctrl + C / V', 'Copy / Paste Patch'],
-                ['↑ / ↓', 'Prev / Next Patch'],
+                ['↑ / ↓ + Enter', 'Browse Sidebar'],
                 ['Shift + Click', 'Range Select'],
                 ['Double-click knob', 'Reset Default'],
               ].map(([key, label]) => (

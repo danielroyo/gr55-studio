@@ -48,7 +48,9 @@ interface ModuleChip {
   exclude: boolean;
 }
 
-const getPresetFavKey = (id: string) => `preset:${id}`;
+const getPresetFavKey = (id: string) => `blockpreset:${id}`;
+const isPresetFavorite = (favorites: Set<string>, id: string) =>
+  favorites.has(getPresetFavKey(id)) || (id.startsWith('bp-') && favorites.has(`preset:${id}`));
 const formatModuleLabel = (group: string) =>
   group === 'pcm' ? 'PCM 1/2' : group.toUpperCase();
 
@@ -76,7 +78,7 @@ export const BlockPresetsManagerTab: React.FC<BlockPresetsManagerTabProps> = ({
   const lastCheckedIdxRef = useRef<number | null>(null);
 
   const favoriteCount = useMemo(
-    () => presets.reduce((acc, p) => acc + (favorites.has(getPresetFavKey(p.id)) ? 1 : 0), 0),
+    () => presets.reduce((acc, p) => acc + (isPresetFavorite(favorites, p.id) ? 1 : 0), 0),
     [presets, favorites]
   );
 
@@ -121,14 +123,16 @@ export const BlockPresetsManagerTab: React.FC<BlockPresetsManagerTabProps> = ({
     );
   };
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
   const filtered = useMemo(() => {
     const parsed = parseSearchQuery(query);
     const includes = moduleChips.filter((c) => !c.exclude);
     const excludes = moduleChips.filter((c) => c.exclude);
 
     const base = presets.filter((p) => {
-      if (onlySelected && !selectedIds.includes(p.id)) return false;
-      if (onlyFavorites && !favorites.has(getPresetFavKey(p.id))) return false;
+      if (onlySelected && !selectedSet.has(p.id)) return false;
+      if (onlyFavorites && !isPresetFavorite(favorites, p.id)) return false;
       if (excludes.some((c) => c.value === p.group)) return false;
       if (includes.length > 0 && !includes.some((c) => c.value === p.group)) return false;
 
@@ -148,7 +152,7 @@ export const BlockPresetsManagerTab: React.FC<BlockPresetsManagerTabProps> = ({
       const modCmp = formatModuleLabel(a.group).localeCompare(formatModuleLabel(b.group)) * mult;
       return modCmp !== 0 ? modCmp : a.name.localeCompare(b.name);
     });
-  }, [presets, moduleChips, query, onlySelected, onlyFavorites, selectedIds, favorites, sortKey, sortDir]);
+  }, [presets, moduleChips, query, onlySelected, onlyFavorites, selectedSet, favorites, sortKey, sortDir]);
 
   const toggleSelectWithShift = (id: string, idx: number, shiftKey: boolean) => {
     if (shiftKey && lastCheckedIdxRef.current !== null && filtered.length > 0) {
@@ -384,9 +388,9 @@ export const BlockPresetsManagerTab: React.FC<BlockPresetsManagerTabProps> = ({
               {filtered.map((p, idx) => {
                 const isEditing = editingId === p.id;
                 const isConfirmingDelete = confirmDeleteId === p.id;
-                const checked = selectedIds.includes(p.id);
+                const checked = selectedSet.has(p.id);
                 const favKey = getPresetFavKey(p.id);
-                const isFav = favorites.has(favKey);
+                const isFav = isPresetFavorite(favorites, p.id);
                 return (
                   <tr
                     key={p.id}

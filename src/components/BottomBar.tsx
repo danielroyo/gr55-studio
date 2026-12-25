@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   HelpCircle,
   ListMusic,
@@ -6,7 +6,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { BottomSectionId } from '../core/patchModel';
-import { MidiConnectionState } from '../core/webMidi';
+import { gr55Midi, MidiConnectionState } from '../core/webMidi';
 
 interface BottomBarProps {
   activeSection: BottomSectionId;
@@ -39,6 +39,12 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   onToggleExpSw,
   onOpenAbout,
 }) => {
+  const [liveLog, setLiveLog] = useState<string | null>(midiState.lastLog);
+
+  useEffect(() => {
+    return gr55Midi.subscribeLog((log) => setLiveLog(log));
+  }, []);
+
   const barCount = 12;
   const activeBars = Math.round((Math.min(200, patchLevel) / 200) * barCount);
 
@@ -132,7 +138,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
       <div className="flex items-center justify-between gap-4 px-4 py-1 bg-[#0b0e14] border-t border-[#1c222e] text-[9px] font-mono-num tracking-wider text-slate-500 uppercase">
         <span className="truncate">
           {midiState.connected
-            ? `CONNECTED: ${midiState.outputName ?? 'GR-55'}${midiState.lastLog ? `  |  ${midiState.lastLog}` : ''}`
+            ? `CONNECTED: ${midiState.outputName ?? 'GR-55'}${liveLog ? `  |  ${liveLog}` : ''}`
             : 'OFFLINE MODE — CONNECT GR-55 VIA CHROME/EDGE OR IMPORT .G5L'}
         </span>
         {detailScanProgress && detailScanProgress.total > 0 ? (

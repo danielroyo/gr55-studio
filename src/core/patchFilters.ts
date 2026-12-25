@@ -133,60 +133,72 @@ export interface FilterablePatchItem {
   isFavorite?: boolean;
 }
 
+export function compilePatchFilter(
+  query: string,
+  chips: FilterChip[],
+  onlyFavorites: boolean
+): (item: FilterablePatchItem) => boolean {
+  const { includeTerms, excludeTerms } = parseSearchQuery(query);
+  const hasSearch = includeTerms.length > 0 || excludeTerms.length > 0;
+
+  const grouped: Array<{ field: FilterField; includes: FilterChip[]; excludes: FilterChip[] }> = [];
+  if (chips.length > 0) {
+    const fields: FilterField[] = ['category', 'source', 'model', 'amp', 'fx'];
+    for (const field of fields) {
+      const fieldChips = chips.filter((c) => c.field === field);
+      if (fieldChips.length === 0) continue;
+      grouped.push({
+        field,
+        includes: fieldChips.filter((c) => !c.exclude),
+        excludes: fieldChips.filter((c) => c.exclude),
+      });
+    }
+  }
+
+  return (item: FilterablePatchItem): boolean => {
+    if (onlyFavorites && !item.isFavorite) return false;
+
+    if (hasSearch) {
+      const haystack = [
+        item.name,
+        item.bankLabel,
+        item.category ?? '',
+        item.note ?? '',
+        item.sourceFile ?? '',
+        item.dna?.searchText ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      for (const term of includeTerms) {
+        if (!haystack.includes(term)) return false;
+      }
+      for (const term of excludeTerms) {
+        if (haystack.includes(term)) return false;
+      }
+    }
+
+    for (const { field, includes, excludes } of grouped) {
+      if (includes.length > 0) {
+        const anyIncludedMatch = includes.some((c) =>
+          matchChip(field, c.value, item.category, item.dna)
+        );
+        if (!anyIncludedMatch) return false;
+      }
+      for (const exc of excludes) {
+        if (matchChip(field, exc.value, item.category, item.dna)) return false;
+      }
+    }
+
+    return true;
+  };
+}
+
 export function matchesPatchFilters(
   item: FilterablePatchItem,
   query: string,
   chips: FilterChip[],
   onlyFavorites: boolean
 ): boolean {
-  if (onlyFavorites && !item.isFavorite) return false;
-
-  const { includeTerms, excludeTerms } = parseSearchQuery(query);
-  if (includeTerms.length > 0 || excludeTerms.length > 0) {
-    const haystack = [
-      item.name,
-      item.bankLabel,
-      item.category ?? '',
-      item.note ?? '',
-      item.sourceFile ?? '',
-      item.dna?.searchText ?? '',
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    for (const term of includeTerms) {
-      if (!haystack.includes(term)) return false;
-    }
-    for (const term of excludeTerms) {
-      if (haystack.includes(term)) return false;
-    }
-  }
-
-  if (chips.length === 0) return true;
-
-  // Group chips by field:
-  // - Included chips within the same field are OR'd
-  // - Excluded chips within the same field are AND NOT'd
-  // - Across different fields are AND'd
-  const fields: FilterField[] = ['category', 'source', 'model', 'amp', 'fx'];
-  for (const field of fields) {
-    const fieldChips = chips.filter((c) => c.field === field);
-    if (fieldChips.length === 0) continue;
-
-    const includes = fieldChips.filter((c) => !c.exclude);
-    const excludes = fieldChips.filter((c) => c.exclude);
-
-    if (includes.length > 0) {
-      const anyIncludedMatch = includes.some((c) =>
-        matchChip(field, c.value, item.category, item.dna)
-      );
-      if (!anyIncludedMatch) return false;
-    }
-
-    for (const exc of excludes) {
-      if (matchChip(field, exc.value, item.category, item.dna)) return false;
-    }
-  }
-
-  return true;
+  return compilePatchFilter(query, chips, onlyFavorites)(item);
 }

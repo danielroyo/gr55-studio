@@ -4,6 +4,11 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { describe, it } from 'node:test';
 
+import { resolveAssignTargetSpec } from '../src/core/assignTargetSpecs';
+import {
+  parseWorkspaceBackup,
+  serializeWorkspaceBackup,
+} from '../src/storage/patchStorage';
 import {
   applyBlockSnapshot,
   describeBlockPreset,
@@ -23,10 +28,11 @@ import {
   suggestUniquePatchName,
 } from '../src/core/managerLibrary';
 import { diffPatchBuffers } from '../src/core/patchDiff';
-import { extractPatchDna } from '../src/core/patchMetadata';
+import { extractPatchDna, extractPatchDnaFromG5lSlice } from '../src/core/patchMetadata';
 import {
   arePatchBytesEqual,
   assignByteAddr,
+  createDefaultPatch,
   GR55_DATA,
   patchFromRawSyx,
   readSyxByte,
@@ -35,6 +41,7 @@ import {
 } from '../src/core/patchModel';
 import {
   buildTempDt1Message,
+  buildUserPatchFullRequest,
   calculateRolandChecksum,
   decode7BitPair,
   decodeDelayTime3,
@@ -55,7 +62,9 @@ import {
   ui100ToMidi127,
   uiPanToMidi127,
 } from '../src/core/sysex';
+import { GR55WebMidi } from '../src/core/webMidi';
 import {
+  compilePatchFilter,
   matchesPatchFilters,
   parseSearchQuery,
 } from '../src/core/patchFilters';
@@ -70,8 +79,8 @@ import {
   serializeSystemToSyx,
 } from '../src/core/systemModel';
 
-const DEFAULT_SYX = new Uint8Array(fs.readFileSync(path.resolve('dist/default.syx')));
-const DEFAULT_G5L = new Uint8Array(fs.readFileSync(path.resolve('dist/default.g5l')));
+const DEFAULT_SYX = new Uint8Array(fs.readFileSync(path.resolve('public/default.syx')));
+const DEFAULT_G5L = new Uint8Array(fs.readFileSync(path.resolve('public/default.g5l')));
 
 describe('SysEx utilities & encoders', () => {
   it('computes Roland 7-bit checksum accurately', () => {
@@ -122,17 +131,24 @@ describe('SysEx utilities & encoders', () => {
     }
   });
 
-  it('parses Current Patch slot and Patch Name replies', () => {
+  it('parses Current Patch slot and Patch Name replies and rejects bad checksums', () => {
+    const slotPayload = [0x01, 0x00, 0x00, 0x00, 0x00, 0x05];
     const slotMsg = new Uint8Array([
-      ...GR55_HEADER, 0x12, 0x01, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0xf7,
+      ...GR55_HEADER, 0x12, ...slotPayload, calculateRolandChecksum(slotPayload), 0xf7,
     ]);
     const slotDt1 = parseIncomingDt1(slotMsg);
     assert.ok(slotDt1);
     assert.deepEqual(parseCurrentPatchReply(slotDt1), { kind: 'user', index: 5 });
 
+    // Corrupt checksum byte -> must return null
+    const badSlotMsg = new Uint8Array(slotMsg);
+    badSlotMsg[badSlotMsg.length - 2] = (badSlotMsg[badSlotMsg.length - 2] + 1) & 0x7f;
+    assert.equal(parseIncomingDt1(badSlotMsg), null);
+
     const nameBytes = Array.from('Test Patch      ').map((c) => c.charCodeAt(0));
+    const namePayload = [0x20, 0x02, 0x00, 0x01, ...nameBytes];
     const nameMsg = new Uint8Array([
-      ...GR55_HEADER, 0x12, 0x20, 0x02, 0x00, 0x01, ...nameBytes, 0x00, 0xf7,
+      ...GR55_HEADER, 0x12, ...namePayload, calculateRolandChecksum(namePayload), 0xf7,
     ]);
     const nameDt1 = parseIncomingDt1(nameMsg);
     assert.ok(nameDt1);
@@ -369,6 +385,78 @@ describe('DNA, Diff, Block Presets & System Model', () => {
     const diff = diffPatchBuffers(DEFAULT_SYX, edited);
     assert.ok(diff.totalChangedBytes >= 1);
     assert.ok(diff.entries.some((e) => e.label === 'Normal PU'));
+  });
+
+  it('detects diff changes in Assign 7 boundary, Assign 8, GK S2, sends, and patch name', () => {
+    const edited = new Uint8Array(DEFAULT_SYX);
+    // Patch name (00:01..10)
+    const renamed = 'Renamed Patch   ';
+    for (let i = 0; i < 16; i++) writeSyxByte(edited, 0x00, 0x01 + i, renamed.charCodeAt(i));
+    // Assign 7 (index 6) crosses 01:7F -> 02:00
+    const [a7l, a7o] = assignByteAddr(6, 0);
+    writeSyxByte(edited, a7l, a7o, 1); // enabled
+    const [t0, t1, t2] = encodeNibble3(12);
+    const [tl0, to0] = assignByteAddr(6, 1);
+    const [tl1, to1] = assignByteAddr(6, 2);
+    const [tl2, to2] = assignByteAddr(6, 3);
+    writeSyxByte(edited, tl0, to0, t0);
+    writeSyxByte(edited, tl1, to1, t1);
+    writeSyxByte(edited, tl2, to2, t2);
+    // Assign 8 (index 7) in 02:11..23
+    const [a8l, a8o] = assignByteAddr(7, 0);
+    writeSyxByte(edited, a8l, a8o, 1);
+    // GK S2 Tone SW (01:04)
+    const prevS2 = readSyxByte(DEFAULT_SYX, 0x01, 0x04, 0);
+    writeSyxByte(edited, 0x01, 0x04, prevS2 ? 0 : 1);
+    // Parallel sends: MOD -> Delay (07:12), MFX -> Delay (03:01)
+    writeSyxByte(edited, 0x07, 0x12, 42);
+    writeSyxByte(edited, 0x03, 0x01, 33);
+
+    const diff = diffPatchBuffers(DEFAULT_SYX, edited);
+    assert.ok(diff.entries.some((e) => e.block === 'Name' && e.label === 'Patch Name'));
+    assert.ok(diff.entries.some((e) => e.block === 'Assigns 1–8' && e.label === 'Assign 7'));
+    assert.ok(diff.entries.some((e) => e.block === 'Assigns 1–8' && e.label === 'Assign 8'));
+    assert.ok(diff.changedBlocks.includes('Pedal / GK'));
+    assert.ok(diff.changedBlocks.includes('MOD / NS'));
+    assert.ok(diff.changedBlocks.includes('MFX'));
+  });
+
+  it('lists all modified params within the same block and preserves uncovered secondary bytes', () => {
+    const edited = new Uint8Array(DEFAULT_SYX);
+    // AMP: change Model + Bass + Speaker together
+    writeSyxByte(edited, 0x07, 0x01, (readSyxByte(DEFAULT_SYX, 0x07, 0x01) + 1) % 42);
+    writeSyxByte(edited, 0x07, 0x07, (readSyxByte(DEFAULT_SYX, 0x07, 0x07) + 10) % 100);
+    writeSyxByte(edited, 0x07, 0x0c, (readSyxByte(DEFAULT_SYX, 0x07, 0x0c) + 1) % 9);
+    // EQ: change Switch + Low Gain + Hi-Mid Freq together
+    writeSyxByte(edited, 0x06, 0x11, readSyxByte(DEFAULT_SYX, 0x06, 0x11) ? 0 : 1);
+    writeSyxByte(edited, 0x06, 0x13, (readSyxByte(DEFAULT_SYX, 0x06, 0x13) + 5) % 41);
+    writeSyxByte(edited, 0x06, 0x17, (readSyxByte(DEFAULT_SYX, 0x06, 0x17) + 3) % 28);
+    // Delay: change Level + Feedback together
+    writeSyxByte(edited, 0x06, 0x0b, (readSyxByte(DEFAULT_SYX, 0x06, 0x0b) + 12) % 120);
+    writeSyxByte(edited, 0x06, 0x0a, (readSyxByte(DEFAULT_SYX, 0x06, 0x0a) + 8) % 100);
+    // Modeling: change Category + Model
+    writeSyxByte(edited, 0x10, 0x00, 1);
+    writeSyxByte(edited, 0x10, 0x02, 2);
+    // PCM 1: change Level (covered) + TVF Attack 30:08 (uncovered secondary byte)
+    writeSyxByte(edited, 0x20, 0x04, (readSyxByte(DEFAULT_SYX, 0x20, 0x04) + 10) % 127);
+    writeSyxByte(edited, 0x30, 0x08, (readSyxByte(DEFAULT_SYX, 0x30, 0x08) + 7) % 127);
+
+    const diff = diffPatchBuffers(DEFAULT_SYX, edited);
+    const has = (block: string, label: string) =>
+      diff.entries.some((e) => e.block === block && e.label === label);
+
+    assert.ok(has('AMP', 'Model'));
+    assert.ok(has('AMP', 'Bass'));
+    assert.ok(has('AMP', 'Speaker'));
+    assert.ok(has('EQ', 'Switch'));
+    assert.ok(has('EQ', 'Low Gain'));
+    assert.ok(has('EQ', 'Hi-Mid Freq'));
+    assert.ok(has('Delay', 'Level'));
+    assert.ok(has('Delay', 'Feedback'));
+    assert.ok(has('Modeling', 'Category'));
+    assert.ok(has('Modeling', 'Model'));
+    assert.ok(has('PCM 1', 'Level'));
+    assert.ok(has('PCM 1', 'Other parameters'));
   });
 
   it('copies PCM1 block snapshot to PCM2, detects match, and describes Acoustic modeling', () => {
@@ -653,5 +741,248 @@ describe('SMF (.mid) import, System .syx backup/restore & advanced filters', () 
       false
     );
     assert.equal(matchesPatchFilters({ ...item, isFavorite: false }, '', [], true), false);
+  });
+});
+
+describe('GR55WebMidi lifecycle, queue & coalescing', () => {
+  const buildFakeMidiEnv = () => {
+    const sent: Uint8Array[] = [];
+    const input: {
+      id: string;
+      name: string;
+      state: string;
+      onmidimessage: ((e: { data: Uint8Array }) => void) | null;
+    } = {
+      id: 'in-1',
+      name: 'GR-55',
+      state: 'connected',
+      onmidimessage: null,
+    };
+    const output = {
+      id: 'out-1',
+      name: 'GR-55',
+      state: 'connected',
+      send(data: Uint8Array) {
+        sent.push(new Uint8Array(data));
+      },
+    };
+    const access = {
+      inputs: new Map([[input.id, input]]),
+      outputs: new Map([[output.id, output]]),
+      onstatechange: null as (() => void) | null,
+    };
+    const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { requestMIDIAccess: async () => access },
+    });
+    return {
+      sent,
+      input,
+      output,
+      access,
+      restore: () => {
+        Object.defineProperty(globalThis, 'navigator', {
+          configurable: true,
+          value: prevNavigator,
+        });
+      },
+    };
+  };
+
+  it('queues concurrent readUserPatchFull calls and resolves disconnect() immediately', async () => {
+    const env = buildFakeMidiEnv();
+    const midi = new GR55WebMidi();
+    midi.setTemplateSyx(DEFAULT_SYX);
+    try {
+      await midi.connect();
+      const sendReplyForSlot = (idx: number, byteVal: number) => {
+        const addr0 = 0x20 + Math.floor(idx / 128);
+        const addr1 = idx % 128;
+        const payload = [addr0, addr1, 0x31, 0x00, byteVal];
+        const msg = new Uint8Array([
+          ...GR55_HEADER,
+          0x12,
+          ...payload,
+          calculateRolandChecksum(payload),
+          0xf7,
+        ]);
+        env.input.onmidimessage?.({ data: msg });
+      };
+
+      const p1 = midi.readUserPatchFull(0, false);
+      const p2 = midi.readUserPatchFull(1, false);
+      // Verify first request sent immediately
+      const rq0 = buildUserPatchFullRequest(0);
+      assert.ok(env.sent.some((m) => m.length === rq0.length && m[7] === rq0[7] && m[8] === rq0[8]));
+
+      sendReplyForSlot(0, 11);
+      const r1 = await p1;
+      assert.ok(r1);
+      assert.equal(readSyxByte(r1, 0x31, 0x00), 11);
+
+      sendReplyForSlot(1, 22);
+      const r2 = await p2;
+      assert.ok(r2);
+      assert.equal(readSyxByte(r2, 0x31, 0x00), 22);
+
+      // Disconnect during active read resolves immediately with null
+      const pending = midi.readUserPatchFull(2, false);
+      midi.disconnect();
+      assert.equal(await pending, null);
+    } finally {
+      midi.disconnect();
+      env.restore();
+    }
+  });
+
+  it('coalesces rapid sendMultiByteParameter bursts and detects physical disconnect', async () => {
+    const env = buildFakeMidiEnv();
+    const midi = new GR55WebMidi();
+    try {
+      await midi.connect();
+      env.sent.length = 0;
+
+      midi.sendMultiByteParameter(0x07, 0x02, [10]);
+      midi.sendMultiByteParameter(0x07, 0x02, [20]);
+      midi.sendMultiByteParameter(0x07, 0x02, [30]);
+      midi.sendMultiByteParameter(0x07, 0x02, [40]);
+
+      // First value sent immediately
+      assert.equal(env.sent.length, 1);
+      assert.equal(env.sent[0][11], 10);
+
+      await new Promise((r) => setTimeout(r, 30));
+      // Only final value sent at end of coalesce window
+      assert.equal(env.sent.length, 2);
+      assert.equal(env.sent[1][11], 40);
+
+      // Simulate physical USB unplug
+      assert.equal(midi.getState().connected, true);
+      env.output.state = 'disconnected';
+      env.access.onstatechange?.();
+      assert.equal(midi.getState().connected, false);
+    } finally {
+      midi.disconnect();
+      env.restore();
+    }
+  });
+});
+
+describe('Bloco 3: zero-copy DNA, compilePatchFilter & offline exportPatchToSyx', () => {
+  it('extracts identical DNA from .g5l slice without allocating a 1333B buffer', () => {
+    const gzBytes = fs.readFileSync(path.resolve('public/community-patches.bin.gz'));
+    const raw = new Uint8Array(zlib.gunzipSync(gzBytes));
+    const pack = decodeCommunityPack(raw);
+    const entry = pack.entries[0];
+    const fromSlice = extractPatchDnaFromG5lSlice(entry.g5lSlice);
+    const materialized = materializeCommunityPatch(entry, DEFAULT_SYX);
+    const fromSyx = extractPatchDna(materialized);
+    assert.deepEqual(fromSlice, fromSyx);
+  });
+
+  it('compiles search/chip predicates once and filters consistently', () => {
+    const predicate = compilePatchFilter(
+      'solo -bass',
+      [{ id: 'fx:DLY', field: 'fx', value: 'Delay', exclude: false }],
+      false
+    );
+    const patch = patchFromRawSyx(DEFAULT_SYX, 'f1', 'U01-1');
+    const dna = extractPatchDna(patch)!;
+    assert.equal(
+      predicate({
+        name: 'Solo Lead',
+        bankLabel: 'U01-1',
+        dna: { ...dna, fxTags: ['DLY'] },
+      }),
+      true
+    );
+    assert.equal(
+      predicate({
+        name: 'Solo Bass',
+        bankLabel: 'U01-2',
+        dna: { ...dna, fxTags: ['DLY'] },
+      }),
+      false
+    );
+  });
+
+  it('exports offline createDefaultPatch (no rawSyx) with all typed fields intact', () => {
+    const offline = createDefaultPatch('off-1', 'U01-1', 'Offline Patch');
+    offline.amp.micDistance = 1;
+    offline.amp.micPosition = 7;
+    offline.amp.micLevel = 84;
+    offline.altTuning.userShift = [-2, 0, 1, 2, -1, -2];
+    offline.modeling.twelveStrEnabled = true;
+    offline.assigns[6].enabled = true;
+    offline.assigns[6].targetIndex = 25;
+    offline.assigns[6].targetMax = 909;
+
+    const syx = exportPatchToSyx(offline, DEFAULT_SYX);
+    const reread = patchFromRawSyx(syx, 'off-2', 'U01-1');
+    assert.equal(reread.amp.micDistance, 1);
+    assert.equal(reread.amp.micPosition, 7);
+    assert.equal(reread.amp.micLevel, 84);
+    assert.deepEqual(reread.altTuning.userShift, [-2, 0, 1, 2, -1, -2]);
+    assert.equal(reread.modeling.twelveStrEnabled, true);
+    assert.equal(reread.assigns[6].enabled, true);
+    assert.equal(reread.assigns[6].targetIndex, 25);
+    assert.equal(reread.assigns[6].targetMax, 909);
+  });
+});
+
+describe('Bloco 5: resolveAssignTargetSpec & workspace backup serialization', () => {
+  it('resolves hardware-accurate ranges and formatters for Assign Targets', () => {
+    const toneIdx = GR55_DATA.assignTargets.findIndex((t) =>
+      t.toLowerCase().includes('tone number')
+    );
+    if (toneIdx >= 0) {
+      const spec = resolveAssignTargetSpec(toneIdx, 0, 500);
+      assert.equal(spec.max, GR55_DATA.pcmTones.length - 1);
+      assert.equal(spec.formatValue(0), '1');
+    }
+
+    const delayTimeIdx = GR55_DATA.assignTargets.findIndex((t) =>
+      t.toLowerCase().includes('delay time')
+    );
+    if (delayTimeIdx >= 0) {
+      const spec = resolveAssignTargetSpec(delayTimeIdx, 100, 400);
+      assert.equal(spec.min, 1);
+      assert.equal(spec.max, 3410);
+      assert.equal(spec.formatValue(420), '420ms');
+      assert.equal(spec.formatValue(3406), '1/4');
+    }
+
+    const swIdx = GR55_DATA.assignTargets.findIndex((t) =>
+      t.toLowerCase().includes('switch')
+    );
+    if (swIdx >= 0) {
+      const spec = resolveAssignTargetSpec(swIdx, 0, 1);
+      assert.equal(spec.min, 0);
+      assert.equal(spec.max, 1);
+      assert.equal(spec.formatValue(0), 'OFF');
+      assert.equal(spec.formatValue(1), 'ON');
+    }
+  });
+
+  it('round-trips full workspace backup JSON cleanly', () => {
+    const patch = patchFromRawSyx(DEFAULT_SYX, 'ws-1', 'LIB 01');
+    patch.name = 'Workspace Test';
+    patch.category = 'LIB';
+
+    const json = serializeWorkspaceBackup({
+      importedPatches: [patch],
+      blockPresets: [{ id: 'bp-1', group: 'amp', name: 'Warm Lead', slices: [[1, 2, 3]] }],
+      patchDescriptions: { 'g5l:workspace test': 'Main solo tone' },
+      favorites: ['user:0', 'blockpreset:bp-1'],
+    });
+
+    const restored = parseWorkspaceBackup(json);
+    assert.equal(restored.importedPatches.length, 1);
+    assert.equal(restored.importedPatches[0].name, 'Workspace Test');
+    assert.equal(restored.blockPresets.length, 1);
+    assert.equal(restored.blockPresets[0].name, 'Warm Lead');
+    assert.equal(restored.patchDescriptions['g5l:workspace test'], 'Main solo tone');
+    assert.deepEqual(restored.favorites, ['user:0', 'blockpreset:bp-1']);
   });
 });
