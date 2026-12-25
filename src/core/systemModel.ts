@@ -5,7 +5,14 @@
  * Pure module: no React or Web MIDI dependencies.
  */
 
-import { decode7BitPair, decodeNibblePair, encodeNibblePair } from './sysex';
+import {
+  buildPatchChangeMessage,
+  buildSystem2Dt1Message,
+  decode7BitPair,
+  decodeNibblePair,
+  encodeNibblePair,
+  parseIncomingDt1,
+} from './sysex';
 
 export const SYSTEM_BLOCK_SIZES: Readonly<Record<number, number>> = {
   0x00: 39,
@@ -468,4 +475,67 @@ export function getSystemOverrideInfo(state: GR55SystemState): SystemOverrideInf
       return blk ? readAsciiName(blk, 0x00, 8) : '';
     }),
   };
+}
+
+export const SYSTEM_EXPORT_BLOCK_ORDER = [
+  0x00, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+] as const;
+
+/**
+ * Serialize GR-55 System global state into a FloorBoard-compatible 1186-byte system.syx file
+ * (15-byte 01 00 00 00 header + all 13 02 00 <lsb> 00 blocks including the 10 GK Sets).
+ */
+export function serializeSystemToSyx(state: GR55SystemState): Uint8Array {
+  const frames: Uint8Array[] = [buildPatchChangeMessage(0)];
+  for (const lsb of SYSTEM_EXPORT_BLOCK_ORDER) {
+    const size = SYSTEM_BLOCK_SIZES[lsb] ?? 0;
+    const raw = state.rawBlocks[lsb] ?? new Uint8Array(size);
+    const data = Array.from(raw.subarray(0, size));
+    while (data.length < size) data.push(0);
+    frames.push(buildSystem2Dt1Message(lsb, 0x00, data));
+  }
+  const totalLen = frames.reduce((sum, f) => sum + f.length, 0);
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const f of frames) {
+    out.set(f, pos);
+    pos += f.length;
+  }
+  return out;
+}
+
+/**
+ * Parse a GR-55 system.syx backup file into individual 02 00 frames and a reconstructed state.
+ */
+export function parseSystemSyx(bytes: Uint8Array): {
+  frames: Array<{ lsb: number; offset: number; data: Uint8Array }>;
+  nextState: GR55SystemState;
+} {
+  const frames: Array<{ lsb: number; offset: number; data: Uint8Array }> = [];
+  let nextState = createDefaultSystemState();
+
+  let i = 0;
+  while (i < bytes.length) {
+    if (bytes[i] === 0xf0) {
+      let end = i + 1;
+      while (end < bytes.length && bytes[end] !== 0xf7) end++;
+      if (end < bytes.length) {
+        const dt1 = parseIncomingDt1(bytes.subarray(i, end + 1));
+        if (dt1 && dt1.addr0 === 0x02 && dt1.addr1 === 0x00) {
+          const dataCopy = new Uint8Array(dt1.data);
+          frames.push({ lsb: dt1.lsb, offset: dt1.offset, data: dataCopy });
+          nextState = applySystemFrame(nextState, dt1.lsb, dt1.offset, dataCopy);
+        }
+      }
+      i = end + 1;
+    } else {
+      i++;
+    }
+  }
+
+  if (frames.length === 0) {
+    throw new Error('No GR-55 System data frames found in this .syx file.');
+  }
+
+  return { frames, nextState };
 }

@@ -289,7 +289,7 @@ export const SYX_BLOCK_BASES: Array<{ lsb: number; startOffset: number; dataStar
   { lsb: 0x01, startOffset: 0x72, dataStart: 266, length: 14 },
   { lsb: 0x02, startOffset: 0x00, dataStart: 293, length: 78 },
   { lsb: 0x03, startOffset: 0x00, dataStart: 384, length: 128 },
-  { lsb: 0x04, startOffset: 0x00, dataStart: 525, length: 114 },
+  { lsb: 0x04, startOffset: 0x00, dataStart: 525, length: 128 },
   { lsb: 0x05, startOffset: 0x00, dataStart: 666, length: 18 },
   { lsb: 0x06, startOffset: 0x00, dataStart: 697, length: 30 },
   { lsb: 0x07, startOffset: 0x00, dataStart: 740, length: 125 },
@@ -302,9 +302,12 @@ export const SYX_BLOCK_BASES: Array<{ lsb: number; startOffset: number; dataStar
 ];
 
 export function syxByteIndex(lsb: number, offset: number): number | null {
+  if (offset < 0) return null;
+  const effLsb = lsb + (offset >> 7);
+  const effOffset = offset & 0x7f;
   for (const b of SYX_BLOCK_BASES) {
-    if (b.lsb === lsb && offset >= b.startOffset && offset < b.startOffset + b.length) {
-      return b.dataStart + (offset - b.startOffset);
+    if (b.lsb === effLsb && effOffset >= b.startOffset && effOffset < b.startOffset + b.length) {
+      return b.dataStart + (effOffset - b.startOffset);
     }
   }
   return null;

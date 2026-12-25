@@ -57,18 +57,54 @@ Editor Web & Desktop moderno para o **Roland GR-55 Guitar Synthesizer**.
 
 ---
 
-## Fase 4 — Librarian & Produtividade de Estúdio
+## Fase 4 — Librarian & Produtividade de Estúdio (Concluída)
 *Objetivo: ferramentas de gerenciamento e fluxo rápido para estúdio e palco.*
 
-- [ ] **Backup completo dos 297 User Patches (`.g5l`):** leitura em lote do GR-55 para um único arquivo `.g5l` e restauração seletiva
-- [ ] **Diff visual antes de `WRITE` & Comparação A/B:** mostrar o que mudou em relação ao patch salvo (`savedRawSyx`) e alternar rapidamente entre a versão salva e a editada
-- [ ] **Presets salvos por bloco (`User Block Presets`) & Copiar/Colar bloco:** salvar e reaplicar configs individuais (ex.: seu *Chorus*, *AMP*, *EQ* ou *PCM 1* favorito) em qualquer patch
-- [ ] **Patch Notes:** anotações por patch (música, afinação, função do CTL ao vivo), salvas localmente e incluídas no backup
-- [ ] **Favoritos e Setlists:** marcar patches favoritos e montar listas por música/show com busca instantânea
+- [x] **Backup completo dos 297 User Patches (`.g5l`):** leitura em lote (ou faixa personalizada) direto no `Patch Manager` para um único arquivo `.g5l` e restauração seletiva por checkboxes
+- [x] **Diff visual antes de `WRITE` & Comparação A/B:** resumo de alterações por bloco/parâmetro em relação ao patch salvo (`savedRawSyx`) + botão `A/B` no header para alternar em tempo real entre a versão salva e a editada
+- [x] **Presets salvos por bloco (`User Block Presets`) & Copiar/Colar bloco:** controles compactos inline ao lado do título do módulo (compartilhando presets entre `PCM 1` e `PCM 2`)
 
 ---
 
-## Fase 5 — App Desktop Nativo (Tauri)
+## Fase 5 — Organização de Palco & Backup System (Concluída)
+*Objetivo: metadados locais de repertório e backup completo das configurações globais.*
+
+- [x] **Backup & Restore de `System` (`.syx`):** exportar/importar todos os blocos globais `02 00` (Setup, Audio, MIDI, Pedal/GK Global e os 10 `GK Sets`) compatível com o formato `system.syx` (1.186B)
+- [x] **Patch Notes:** anotações inline por patch na tabela do `Patch Manager`, salvas localmente
+- [x] **Favoritos (`★`) + Filtros avançados:** marcar favoritos em `User`, `My Library` e `Community`, busca com `-palavra`, chips incluir/excluir (`≠`) e ordenação por coluna
+- [x] **Importação `.mid` (SMF), Seletor de Porta MIDI (USB / Wireless) e Modal `About / Help`**
+
+---
+
+## Fase 6 — Layout Responsivo & Adaptação de Telas
+*Objetivo: manter a interface confortável e sem quebras desde notebooks compactos (1280×720 / 1366×768) e tablets até monitores ultrawide.*
+
+- [ ] **Sidebar retrátil / fixável (`Pin / Collapse`):** botão para esconder ou fixar a `Patch Library` lateral (e modo drawer sobreposto em telas estreitas), liberando largura útil para o `Patch Editor` e o `Patch Manager`
+- [ ] **Seletor de abas adaptativo (dropdown compacto):** em janelas estreitas, colapsar os grupos de abas (`Edit / Master / Pedal / GK / Assigns`, `Setup & Audio / Pedal / MIDI / GK Sets`, `User / Library / Presets` e `My Library / Community`) em um botão único mostrando a aba ativa com seta para baixo (`▾`) estilo dropdown
+- [ ] **Cadeia de Sinais (`SignalChain`) recolhível (`Fold`) / compacta:** botão no card de estrutura para recolher o diagrama para uma barra resumida de 1 linha (ou ocultar totalmente), liberando altura vertical para os editores de parâmetros em notebooks
+- [ ] **Cabeçalho e barra de ações com overflow inteligente:** em telas menores, compactar botões secundários (`Init`, `Revert`, `Undo/Redo`, `A|B`, `Export/Backup`) para ícone + tooltip ou menu `⋯`, evitando quebra do topo em múltiplas linhas
+- [ ] **Tabelas responsivas no `Patch Manager`:** priorizar colunas essenciais (`Slot`, `Name`, `Actions`) em larguras reduzidas, ocultando ou condensando colunas secundárias (`FX`, `Notes`, `AMP · MOD · MFX`) para evitar scroll horizontal excessivo
+- [ ] **Empilhamento fluido de editores e gráficos (EQ / AMP):** reorganizar painéis lado a lado (knobs + gráfico) em pilha vertical automaticamente abaixo do breakpoint, preservando legibilidade dos knobs e curvas
+- [ ] **Modo compacto / suporte a toque (tablets):** ajustes de área de toque em sliders/knobs e opção de visualização limpa para uso em estante/palco
+
+---
+
+## Fase 7 — Visualizadores Interativos (PCM / Guitarra) & Produtividade de Biblioteca
+*Objetivo: tornar parâmetros de síntese mais intuitivos para guitarristas e agilizar a organização e reaproveitamento de timbres.*
+
+- [ ] **Gráfico de Envelope ADSR ao vivo no PCM (`TVF` / `TVA` / `Pitch Env`):** curva interativa *Attack → Decay → Sustain → Release* atualizada em tempo real ao girar os knobs
+- [ ] **Curva de Filtro (`TVF`) no PCM:** visualização gráfica do filtro (`LPF / BPF / HPF / PKG`) reagindo dinamicamente ao *Cutoff* e ao pico de *Resonance*
+- [ ] **Forma de onda do `LFO 1 / LFO 2`:** desenho da onda selecionada (`SIN`, `TRI`, `SAW`, `SQR`, `RND`, etc.) com indicação visual da velocidade / figura musical ligada ao BPM
+- [ ] **Visualização das 6 cordas (`E A D G B e`):**
+  - No **`Alt Tuning` / `12-String`**: exibir a afinação resultante corda por corda em tempo real (`D A D G A D`, `-2`, `+12`, etc.)
+  - No **`String Level` (PCM / Modeling)** e **`GK Sensitivity` (`GK Sets`)**: 6 barras/faders verticais lado a lado para balanceamento visual rápido entre as cordas
+- [ ] **Browser inteligente de 910 Timbres PCM:** seletor com categorias musicais (*Piano, Organ, Strings, Brass, Lead, Pad, Bass, Drums/FX*), favoritos (`★`) de timbres PCM e preview rápido navegando por setas `↑/↓` direto na pedaleira
+- [ ] **Reordenar Bancos `USER` com Drag & Drop (*Bank Organizer*):** arrastar patches para trocar slots (`U01-1`..`U99-3`) ou abrir espaços entre músicas e aplicar todas as mudanças em lote no GR-55
+- [ ] **Importar bloco direto de qualquer patch (*Cherry-Pick*):** opção no menu de contexto (`Community`, `My Library` ou `User`) para copiar apenas um módulo (`AMP`, `MOD`, `MFX`, `PCM 1`, `EQ`, etc.) direto para o patch atual sem sobrescrever o restante
+
+---
+
+## Fase 8 — App Desktop Nativo (Tauri)
 *Objetivo: empacotamento leve para distribuição sem navegador.*
 
 - [ ] Empacotar a mesma interface como `.exe`/`.dmg` leve (~10–15 MB) com **Tauri** e acesso direto à pasta local de `.g5l` / backups

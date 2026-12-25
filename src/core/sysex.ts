@@ -148,6 +148,19 @@ export function buildPatchNameRequest(userPatchIndex: number): Uint8Array {
 }
 
 /**
+ * Build an RQ1 message requesting a full 1333-byte User patch from GR-55 memory.
+ * addr0 = 0x20 + floor(idx/128), addr1 = idx % 128, lsb = 0x00, offset = 0x00, size = 00 00 31 34.
+ */
+export function buildUserPatchFullRequest(userPatchIndex: number): Uint8Array {
+  const idx = Math.max(0, Math.min(296, userPatchIndex));
+  const addr0 = 0x20 + Math.floor(idx / 128);
+  const addr1 = idx % 128;
+  const payload = [addr0, addr1, 0x00, 0x00, 0x00, 0x00, 0x31, 0x34];
+  const checksum = calculateRolandChecksum(payload);
+  return new Uint8Array([...GR55_HEADER, GR55_CMD_RQ1, ...payload, checksum, 0xf7]);
+}
+
+/**
  * Build an RQ1 (Data Request 1) message for the temporary patch buffer.
  */
 export function buildTempRq1Message(

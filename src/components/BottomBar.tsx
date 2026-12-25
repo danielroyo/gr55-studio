@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  HelpCircle,
   ListMusic,
   Settings,
   SlidersHorizontal,
@@ -11,11 +12,13 @@ interface BottomBarProps {
   activeSection: BottomSectionId;
   onSelectSection: (section: BottomSectionId) => void;
   midiState: MidiConnectionState;
+  detailScanProgress?: { current: number; total: number } | null;
   patchLevel: number;
   ctlOn: boolean;
   expSwOn: boolean;
   onToggleCtl: () => void;
   onToggleExpSw: () => void;
+  onOpenAbout: () => void;
 }
 
 const SECTIONS: Array<{ id: BottomSectionId; label: string; Icon: React.FC<{ className?: string }> }> = [
@@ -28,11 +31,13 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   activeSection,
   onSelectSection,
   midiState,
+  detailScanProgress,
   patchLevel,
   ctlOn,
   expSwOn,
   onToggleCtl,
   onToggleExpSw,
+  onOpenAbout,
 }) => {
   const barCount = 12;
   const activeBars = Math.round((Math.min(200, patchLevel) / 200) * barCount);
@@ -130,7 +135,35 @@ export const BottomBar: React.FC<BottomBarProps> = ({
             ? `CONNECTED: ${midiState.outputName ?? 'GR-55'}${midiState.lastLog ? `  |  ${midiState.lastLog}` : ''}`
             : 'OFFLINE MODE — CONNECT GR-55 VIA CHROME/EDGE OR IMPORT .G5L'}
         </span>
-        <span className="shrink-0">GR-55 MANUAL V1.00 • 910 PCM TONES</span>
+        {detailScanProgress && detailScanProgress.total > 0 ? (
+          <div className="flex items-center gap-2 shrink-0 text-cyan-300">
+            <span>
+              SCANNING PATCH DETAILS {detailScanProgress.current}/{detailScanProgress.total} (
+              {Math.round((detailScanProgress.current / detailScanProgress.total) * 100)}%)
+            </span>
+            <div className="w-24 h-1.5 rounded-full bg-[#1a2230] overflow-hidden">
+              <div
+                className="h-full bg-cyan-400 transition-all"
+                style={{
+                  width: `${Math.round((detailScanProgress.current / detailScanProgress.total) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 shrink-0">
+            <span>GR-55 MANUAL V1.00 • 910 PCM TONES</span>
+            <button
+              type="button"
+              onClick={onOpenAbout}
+              className="flex items-center gap-1 text-slate-400 hover:text-cyan-300 cursor-pointer"
+              title="About, Shortcuts & Helpful Links"
+            >
+              <HelpCircle className="w-3 h-3" />
+              <span>About</span>
+            </button>
+          </div>
+        )}
       </div>
     </footer>
   );

@@ -13,14 +13,24 @@
 - **Stack:** React + TypeScript + Vite + Tailwind CSS + Web MIDI API (`http://localhost:5173`).
 - `src/core/sysex.ts` — Header Roland GR-55 (`F0 41 10 00 00 53`), DT1/RQ1, checksum, encoders (`encodeNibblePair`, `encodeNibble3`, `encode7BitPair`, `ui100ToMidi127`, `uiPanToMidi127`, `encodeDelayTime3`), `buildSystem2Dt1Message` (`02 00`), `buildSystemBlockRq1`, parsers (`parseIncomingDt1`, `parseCurrentPatchReply`, `parseIncomingNameReply`).
 - `src/core/systemModel.ts` — Modelo puro `GR55SystemState` (`02 00 00`, `02 00 02..03`, `02 00 04..0D`), enums/tabelas globais, `applySystemFrame`, parsers segregados (`parseSetupState`, `parseMidiState`, `parseGkSet`, `getSystemOverrideInfo`).
+- `src/core/patchDiff.ts` — Diff byte-a-byte e resumo legível (`diffPatchBuffers`) entre `savedRawSyx` e `activePatch.rawSyx`.
+- `src/core/patchMetadata.ts` — Descrições locais por patch (`localStorage`, cache `v2`) e extração leve de DNA visual (`extractPatchDna`: `PCM 1/2`, `Modeling`, `Normal PU`, `ALT`, `AMP`, `MOD`, `MFX` + pós-FX `DLY/REV/CHO/EQ`) para a tabela em 1 linha do `Patch Manager`.
+- `src/core/managerLibrary.ts` — Lógica pura de `Save to Library`, detecção de nomes duplicados (máx. 16 chars) e merge em lote na importação (`skip`, `replace`, `keep_both`).
+- `src/core/communityLibrary.ts` — Loader puro do pack comprimido `public/community-patches.bin.gz` (~2.808 patches únicos por bytes, 20 categorias, descompressão nativa `DecompressionStream('gzip')`).
+- `src/core/patchFilters.ts` — Engine pura de busca avançada (`-palavra` para excluir), chips incluir/excluir (`≠`, OR no mesmo campo, AND entre campos), ordenação e persistência de Favoritos (`localStorage`).
+- `src/core/eqResponse.ts` — Modelo DSP puro de resposta em frequência logarítmica (`20Hz..20kHz`) compartilhado por `Master EQ`, `MOD Equalizer`, `MFX Equalizer` e `AMP`.
+- `src/core/blockPresets.ts` — Tabela declarativa `BLOCK_SLICE_SPECS` (com grupo compatível `pcm` para `PCM 1` ↔ `PCM 2`), extração/aplicação de snapshots, detecção de preset ativo (`findMatchingPresetId`), serialização `.json` e persistência em `localStorage`.
 - `src/hooks/useSystemState.ts` — Hook DIP que isola `gr55Midi` dos componentes de UI (`SystemView` e painéis em `src/components/system/`), com sync core leve + lazy load dos 10 GK Sets.
+- `src/hooks/useBlockPresets.ts` — Hook DIP para clipboard de bloco e presets salvos.
+- `src/hooks/useBulkTransfer.ts` — Hook DIP para backup em lote `.g5l` e restauração seletiva no `Patch Manager`.
 - `src/core/patchModel.ts` — Modelo `GR55Patch`, mapa `SYX_BLOCK_BASES` (1333B), `patchFromRawSyx`, `arePatchBytesEqual`, `assignByteAddr`, 297 User + 360 Guitar Presets (`LEAD 120`, `RHYTHM 120`, `OTHER 120`).
 - `src/core/webMidi.ts` — Web MIDI bidirecional, scan de 297 nomes User, callback imediato `Program Change (0xC0)`, `Auto Sync` silencioso, gravação permanente em slot User.
-- `src/core/g5lParser.ts` — Import/export `.g5l` e `.syx`.
-- `src/components/` — `HeaderBar`, `PatchSidebar`, `SignalChain`, `ParameterEditor`, `PcmSynthPanel`, `ModelingInstrumentPanel`, `DynamicFxEditor`, `AssignsView`, `PedalGkView`, `MasterView`, `SystemView` (+ `system/SystemSetupAudioPanel`, `system/SystemMidiPanel`, `system/SystemPedalGkPanel`, `system/SystemGkSetPanel`), `PatchManagerView`, `WritePatchModal`, `BottomBar`, `RotaryKnob`, `StudioSelect`.
+- `src/core/g5lParser.ts` — Import/export `.g5l` (incl. `exportPatchesToG5l` com `public/default.g5l`) e `.syx`.
+- `src/components/` — `HeaderBar`, `PatchSidebar`, `SignalChain`, `ParameterEditor`, `EqualizerPanel`, `ParametricEqGraph`, `BlockPresetBar`, `BlockPresetsManagerTab`, `CommunityLibraryPanel`, `PatchFilterBar`, `MidiPortModal`, `AboutModal`, `PcmSynthPanel`, `ModelingInstrumentPanel`, `DynamicFxEditor`, `AssignsView`, `PedalGkView`, `MasterView`, `SystemView` (+ `system/SystemSetupAudioPanel`, `system/SystemMidiPanel`, `system/SystemPedalGkPanel`, `system/SystemGkSetPanel`), `PatchManagerView`, `WritePatchModal`, `ManagerConflictModals`, `BottomBar`, `RotaryKnob`, `StudioSelect`.
 - `src/data/` — `gr55-tones.json` (gerado por `scripts/extract-midi-map.mjs`), `gr55-fx-schemas.json` (gerado por `scripts/extract-fx-schemas.mjs`).
 
 ## 3. Regras Críticas do Hardware GR-55
+- **SysEx carry 7-bit (`syxByteIndex`):** frames USB maiores que 128B (ex.: resposta agrupada `00:00` de 334B cobrindo `00/01/02`, `03:00` de 274B cobrindo `03/04/05`, `10:00` de 214B cobrindo `10/11`) usam carry `effLsb = lsb + (offset >> 7)` e `effOffset = offset & 0x7F`; bloco `0x04` tem `length: 128`.
 - **Switches invertidos (`0=ON, 1=OFF`):** `PCM 1` (`20:03`), `PCM 2` (`21:03`), `Modeling` (`10:0A`), `Normal PU` (`02:32`).
 - **Escalas PCM:** Level (`20/21:04`) e String Levels (`10..15`) usam MIDI `0..127` ↔ UI `0..100`; Pan (`09`) usa `1..127` (centro `64`).
 - **Multibyte:** Patch Level (`02:30..31`) 2-byte nibbled `0..200`; Delay Time (`06:07..09`) 3-byte nibbled `1..3400ms`.
@@ -31,6 +41,8 @@
 - **System Global (`02 00 <lsb> <offset>`):** `00` (39B — Setup/Audio/MIDI/GTR→MIDI; `Audio Player` `1B..1C`, `USB In` `1D..1E`, `USB Out` `1F..20` usam par **7-bit** `(b0<<7)|b1` para `0..200`), `02` (128B — Pedal/GK Global, `01=PATCH SETTING`) + `03` (5B), `04..0D` (83B cada — `GK SET 1..10`; `Scale` em `09..0A` usa par **nibble 4-bit**).
 
 ## 4. Comandos Rápidos
+- **Testes:** `npm test` (rodar sempre `npm test && npm run build` ao concluir mudanças!)
+- **Gerar pack Community:** `npm run build-community` (`scripts/build-community-pack.mjs` → `public/community-patches.bin.gz`)
 - **Build:** `npm run build` | **Dev:** `npm run dev`
 - **Extrair mapa MIDI:** `node scripts/extract-midi-map.mjs`
 - **Instalar deps (TLS Windows):** `$env:NODE_OPTIONS="--use-system-ca"; npm install`

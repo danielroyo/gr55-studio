@@ -39,12 +39,38 @@ import { MasterView } from './MasterView';
 import { PedalGkView } from './PedalGkView';
 import { PCM_VELO_CURVES, PcmSynthPanel, rawToSigned50, signed50ToRaw } from './PcmSynthPanel';
 import { ModelingInstrumentPanel } from './ModelingInstrumentPanel';
+import { BlockPresetBar } from './BlockPresetBar';
+import {
+  isPresettableBlock,
+  PresettableBlockId,
+  SavedBlockPreset,
+} from '../core/blockPresets';
+import {
+  EQ_HIGH_CUT_HZ,
+  EQ_LOW_CUT_HZ,
+  EQ_MID_FREQ_HZ,
+  EQ_MID_Q_VALUES,
+} from '../core/eqResponse';
+import { ParametricEqGraph } from './ParametricEqGraph';
+import { EqualizerPanel } from './EqualizerPanel';
+
+interface BlockPresetController {
+  canPasteBlock: (blockId: PresettableBlockId) => boolean;
+  getPresetsForBlock: (blockId: PresettableBlockId) => SavedBlockPreset[];
+  getActivePresetId: (blockId: PresettableBlockId) => string;
+  onCopyBlock: (blockId: PresettableBlockId) => void;
+  onPasteBlock: (blockId: PresettableBlockId) => void;
+  onApplyPreset: (blockId: PresettableBlockId, preset: SavedBlockPreset) => void;
+  onSavePreset: (blockId: PresettableBlockId, name: string) => void;
+  onDeletePreset: (id: string) => void;
+}
 
 interface ParameterEditorProps {
   patch: GR55Patch;
   selectedTab: EditorTabId;
   onSelectTab: (tab: EditorTabId) => void;
   onUpdatePatch: (updater: (prev: GR55Patch) => GR55Patch, midiMsg?: [number, number, number[]]) => void;
+  blockPresets?: BlockPresetController;
 }
 
 const BLOCK_HEADER: Record<
@@ -95,68 +121,6 @@ const RouteSelector: React.FC<{
   </div>
 );
 
-const EqCurveSvg: React.FC<{
-  bass: number;
-  lowMid: number;
-  highMid: number;
-  treble: number;
-  accent?: string;
-}> = ({ bass, lowMid, highMid, treble, accent = '#22d3ee' }) => {
-  const mapY = (val: number) => 70 - (val / 20) * 48;
-  const y0 = mapY(bass);
-  const y1 = mapY(lowMid);
-  const y2 = mapY(highMid);
-  const y3 = mapY(treble);
-
-  const line = `M 16 ${mapY(0)} C 45 ${mapY(0)}, 60 ${y0}, 88 ${y0} C 125 ${y0}, 148 ${y1}, 182 ${y1} C 218 ${y1}, 240 ${y2}, 272 ${y2} C 304 ${y2}, 324 ${y3}, 356 ${y3}`;
-  const area = `${line} L 356 130 L 16 130 Z`;
-
-  return (
-    <div className="bg-[#0d1016] border border-[#242c3b] rounded-xl p-2.5 flex flex-col justify-between h-full min-h-[154px]">
-      <svg viewBox="0 0 372 138" className="w-full h-full">
-        <defs>
-          <linearGradient id="eqFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={accent} stopOpacity="0.32" />
-            <stop offset="100%" stopColor={accent} stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
-        {[22, 46, 70, 94, 118].map((y, idx) => (
-          <g key={y}>
-            <line x1="22" y1={y} x2="362" y2={y} stroke="#1c2433" strokeWidth="1" />
-            <text x="2" y={y + 3} fontSize="8" fill="#475569" fontFamily="monospace">
-              {['+12', '+6', '0', '-6', '-12'][idx]}
-            </text>
-          </g>
-        ))}
-        {[
-          { x: 40, label: '50Hz' },
-          { x: 88, label: '120Hz' },
-          { x: 182, label: '630Hz' },
-          { x: 272, label: '3.1k' },
-          { x: 348, label: '12k' },
-        ].map((g) => (
-          <g key={g.label}>
-            <line x1={g.x} y1="16" x2={g.x} y2="122" stroke="#18202e" strokeDasharray="2 3" />
-            <text x={g.x - 10} y="134" fontSize="8" fill="#475569" fontFamily="monospace">
-              {g.label}
-            </text>
-          </g>
-        ))}
-        <path d={area} fill="url(#eqFill)" />
-        <path d={line} fill="none" stroke={accent} strokeWidth="2.2" style={{ filter: `drop-shadow(0 0 5px ${accent}99)` }} />
-        {[
-          { x: 88, y: y0 },
-          { x: 182, y: y1 },
-          { x: 272, y: y2 },
-          { x: 356, y: y3 },
-        ].map((pt, i) => (
-          <circle key={i} cx={pt.x} cy={pt.y} r="4" fill={accent} stroke="#0d1016" strokeWidth="1.5" />
-        ))}
-      </svg>
-    </div>
-  );
-};
-
 const TogglePill: React.FC<{ label: string; value: boolean; onToggle: () => void; color?: string }> = ({
   label,
   value,
@@ -192,6 +156,7 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
   selectedTab,
   onSelectTab,
   onUpdatePatch,
+  blockPresets,
 }) => {
   const [toneSearch, setToneSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
@@ -940,6 +905,18 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
           <span className="text-xs font-bold uppercase tracking-widest text-white truncate">
             {meta.title}
           </span>
+          {blockPresets && isPresettableBlock(selectedTab) && (
+            <BlockPresetBar
+              presets={blockPresets.getPresetsForBlock(selectedTab)}
+              activePresetId={blockPresets.getActivePresetId(selectedTab)}
+              canPaste={blockPresets.canPasteBlock(selectedTab)}
+              onCopy={() => blockPresets.onCopyBlock(selectedTab)}
+              onPaste={() => blockPresets.onPasteBlock(selectedTab)}
+              onApplyPreset={(preset) => blockPresets.onApplyPreset(selectedTab, preset)}
+              onSavePreset={(name) => blockPresets.onSavePreset(selectedTab, name)}
+              onDeletePreset={blockPresets.onDeletePreset}
+            />
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -1197,11 +1174,24 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
             </div>
 
             <div className="xl:col-span-5 h-[220px]">
-              <EqCurveSvg
-                bass={(patch.amp.bass - 50) * 0.35}
-                lowMid={(patch.amp.middle - 50) * 0.3}
-                highMid={(patch.amp.treble - 50) * 0.35}
-                treble={(patch.amp.presence - 50) * 0.35}
+              <ParametricEqGraph
+                config={{
+                  maxDb: 12,
+                  lowShelfHz: 120,
+                  lowGainDb: ((patch.amp.bass - 50) / 50) * 10,
+                  mid1: {
+                    freqHz: 630,
+                    gainDb: ((patch.amp.middle - 50) / 50) * 10,
+                    q: 0.9,
+                  },
+                  mid2: {
+                    freqHz: 6000,
+                    gainDb: ((patch.amp.presence - 50) / 50) * 8 + (patch.amp.bright ? 2.5 : 0),
+                    q: 1.0,
+                  },
+                  highShelfHz: 2500,
+                  highGainDb: ((patch.amp.treble - 50) / 50) * 10,
+                }}
                 accent="#22d3ee"
               />
             </div>
@@ -1615,159 +1605,107 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
         )}
 
         {selectedTab === 'eq' && (
-          <div className="space-y-3 h-full flex flex-col">
-            <div className="flex-1 min-h-[120px] max-h-[190px]">
-              <EqCurveSvg
-                bass={patch.eq.lowGain}
-                lowMid={patch.eq.lowMidGain}
-                highMid={patch.eq.highMidGain}
-                treble={patch.eq.highGain}
-                accent="#eab308"
-              />
-            </div>
-
-            <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3.5 space-y-3">
-              {/* Row 1: Cut & Gain & Level & Character */}
-              <div className="flex flex-wrap items-center justify-start gap-4">
-                <RotaryKnob
-                  label="Lo Cut"
-                  value={patch.eq.lowCut}
-                  min={0}
-                  max={10}
-                  defaultValue={0}
-                  displayValue={EQ_LOW_CUT_LABELS[patch.eq.lowCut] ?? 'FLAT'}
-                  color="#94a3b8"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowCut: v } }), [0x06, 0x12, [v]])}
-                />
-                <RotaryKnob
-                  label="Low Gain"
-                  value={patch.eq.lowGain}
-                  min={-20}
-                  max={20}
-                  defaultValue={0}
-                  displayValue={`${patch.eq.lowGain > 0 ? '+' : ''}${patch.eq.lowGain}dB`}
-                  color="#eab308"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowGain: v } }), [0x06, 0x13, [v + 20]])}
-                />
-                <RotaryKnob
-                  label="Lo-Mid"
-                  value={patch.eq.lowMidGain}
-                  min={-20}
-                  max={20}
-                  defaultValue={0}
-                  displayValue={`${patch.eq.lowMidGain > 0 ? '+' : ''}${patch.eq.lowMidGain}dB`}
-                  color="#eab308"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowMidGain: v } }), [0x06, 0x16, [v + 20]])}
-                />
-                <RotaryKnob
-                  label="Hi-Mid"
-                  value={patch.eq.highMidGain}
-                  min={-20}
-                  max={20}
-                  defaultValue={0}
-                  displayValue={`${patch.eq.highMidGain > 0 ? '+' : ''}${patch.eq.highMidGain}dB`}
-                  color="#eab308"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highMidGain: v } }), [0x06, 0x19, [v + 20]])}
-                />
-                <RotaryKnob
-                  label="High Gain"
-                  value={patch.eq.highGain}
-                  min={-20}
-                  max={20}
-                  defaultValue={0}
-                  displayValue={`${patch.eq.highGain > 0 ? '+' : ''}${patch.eq.highGain}dB`}
-                  color="#eab308"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highGain: v } }), [0x06, 0x1b, [v + 20]])}
-                />
-                <RotaryKnob
-                  label="Hi Cut"
-                  value={patch.eq.highCut}
-                  min={0}
-                  max={9}
-                  defaultValue={9}
-                  displayValue={EQ_HIGH_CUT_LABELS[patch.eq.highCut] ?? 'FLAT'}
-                  color="#94a3b8"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highCut: v } }), [0x06, 0x1a, [v]])}
-                />
-                <RotaryKnob
-                  label="Level"
-                  value={patch.eq.level}
-                  min={-20}
-                  max={20}
-                  defaultValue={0}
-                  displayValue={`${patch.eq.level > 0 ? '+' : ''}${patch.eq.level}dB`}
-                  color="#f97316"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, level: v } }), [0x06, 0x1c, [v + 20]])}
-                />
-                <RotaryKnob
-                  label="Character"
-                  value={patch.eq.character}
-                  min={0}
-                  max={6}
-                  defaultValue={3}
-                  displayValue={`${patch.eq.character - 3 > 0 ? '+' : ''}${patch.eq.character - 3}`}
-                  color="#06b6d4"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, character: v } }), [0x06, 0x1d, [v]])}
-                />
-              </div>
-
-              {/* Row 2: Mid Freq & Q */}
-              <div className="flex flex-wrap items-center justify-center gap-6 pt-2 border-t border-[#242c3b]">
-                <RotaryKnob
-                  label="Lo-Mid Freq"
-                  value={patch.eq.lowMidFreq}
-                  min={0}
-                  max={27}
-                  defaultValue={14}
-                  displayValue={EQ_MID_FREQ_LABELS[patch.eq.lowMidFreq] ?? '500Hz'}
-                  color="#06b6d4"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowMidFreq: v } }), [0x06, 0x14, [v]])}
-                />
-                <RotaryKnob
-                  label="Lo-Mid Q"
-                  value={patch.eq.lowMidQ}
-                  min={0}
-                  max={5}
-                  defaultValue={1}
-                  displayValue={EQ_MID_Q_LABELS[patch.eq.lowMidQ] ?? '1'}
-                  color="#06b6d4"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowMidQ: v } }), [0x06, 0x15, [v]])}
-                />
-                <RotaryKnob
-                  label="Hi-Mid Freq"
-                  value={patch.eq.highMidFreq}
-                  min={0}
-                  max={27}
-                  defaultValue={23}
-                  displayValue={EQ_MID_FREQ_LABELS[patch.eq.highMidFreq] ?? '4.0k'}
-                  color="#06b6d4"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highMidFreq: v } }), [0x06, 0x17, [v]])}
-                />
-                <RotaryKnob
-                  label="Hi-Mid Q"
-                  value={patch.eq.highMidQ}
-                  min={0}
-                  max={5}
-                  defaultValue={1}
-                  displayValue={EQ_MID_Q_LABELS[patch.eq.highMidQ] ?? '1'}
-                  color="#06b6d4"
-                  size={54}
-                  onChange={(v) => onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highMidQ: v } }), [0x06, 0x18, [v]])}
-                />
-              </div>
-            </div>
-          </div>
+          <EqualizerPanel
+            accent="#eab308"
+            gainMin={-20}
+            gainMax={20}
+            lowEdge={{
+              label: 'Lo Cut',
+              value: patch.eq.lowCut,
+              max: 10,
+              defaultValue: 0,
+              labels: EQ_LOW_CUT_LABELS,
+              onChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowCut: v } }), [0x06, 0x12, [v]]),
+            }}
+            highEdge={{
+              label: 'Hi Cut',
+              value: patch.eq.highCut,
+              max: 9,
+              defaultValue: 9,
+              labels: EQ_HIGH_CUT_LABELS,
+              onChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highCut: v } }), [0x06, 0x1a, [v]]),
+            }}
+            lowGain={patch.eq.lowGain}
+            onLowGainChange={(v) =>
+              onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowGain: v } }), [0x06, 0x13, [v + 20]])
+            }
+            highGain={patch.eq.highGain}
+            onHighGainChange={(v) =>
+              onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highGain: v } }), [0x06, 0x1b, [v + 20]])
+            }
+            mid1={{
+              gainLabel: 'Lo-Mid',
+              gain: patch.eq.lowMidGain,
+              onGainChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowMidGain: v } }), [0x06, 0x16, [v + 20]]),
+              freqLabel: 'Lo-Mid Freq',
+              freqIndex: patch.eq.lowMidFreq,
+              freqLabels: EQ_MID_FREQ_LABELS,
+              defaultFreqIndex: 14,
+              onFreqChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowMidFreq: v } }), [0x06, 0x14, [v]]),
+              qLabel: 'Lo-Mid Q',
+              qIndex: patch.eq.lowMidQ,
+              qLabels: EQ_MID_Q_LABELS,
+              defaultQIndex: 1,
+              onQChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, lowMidQ: v } }), [0x06, 0x15, [v]]),
+            }}
+            mid2={{
+              gainLabel: 'Hi-Mid',
+              gain: patch.eq.highMidGain,
+              onGainChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highMidGain: v } }), [0x06, 0x19, [v + 20]]),
+              freqLabel: 'Hi-Mid Freq',
+              freqIndex: patch.eq.highMidFreq,
+              freqLabels: EQ_MID_FREQ_LABELS,
+              defaultFreqIndex: 23,
+              onFreqChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highMidFreq: v } }), [0x06, 0x17, [v]]),
+              qLabel: 'Hi-Mid Q',
+              qIndex: patch.eq.highMidQ,
+              qLabels: EQ_MID_Q_LABELS,
+              defaultQIndex: 1,
+              onQChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, highMidQ: v } }), [0x06, 0x18, [v]]),
+            }}
+            level={{
+              value: patch.eq.level,
+              min: -20,
+              max: 20,
+              defaultValue: 0,
+              displayValue: `${patch.eq.level > 0 ? '+' : ''}${patch.eq.level}dB`,
+              onChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, level: v } }), [0x06, 0x1c, [v + 20]]),
+            }}
+            character={{
+              value: patch.eq.character,
+              onChange: (v) =>
+                onUpdatePatch((prev) => ({ ...prev, eq: { ...prev.eq, character: v } }), [0x06, 0x1d, [v]]),
+            }}
+            curveConfig={{
+              maxDb: 20,
+              lowCutHz: EQ_LOW_CUT_HZ[patch.eq.lowCut] ?? null,
+              highCutHz: EQ_HIGH_CUT_HZ[patch.eq.highCut] ?? null,
+              lowShelfHz: 120,
+              lowGainDb: patch.eq.lowGain,
+              mid1: {
+                freqHz: EQ_MID_FREQ_HZ[patch.eq.lowMidFreq] ?? 500,
+                gainDb: patch.eq.lowMidGain,
+                q: EQ_MID_Q_VALUES[patch.eq.lowMidQ] ?? 1,
+              },
+              mid2: {
+                freqHz: EQ_MID_FREQ_HZ[patch.eq.highMidFreq] ?? 4000,
+                gainDb: patch.eq.highMidGain,
+                q: EQ_MID_Q_VALUES[patch.eq.highMidQ] ?? 1,
+              },
+              highShelfHz: 6300,
+              highGainDb: patch.eq.highGain,
+              levelDb: patch.eq.level,
+            }}
+          />
         )}
 
         </div>

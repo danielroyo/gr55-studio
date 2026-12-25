@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Save, X } from 'lucide-react';
 import { GR55Patch } from '../core/patchModel';
+import { PatchDiffSummary } from '../core/patchDiff';
 import { StudioSelect } from './StudioSelect';
 
 interface WritePatchModalProps {
   patch: GR55Patch;
   userPatches: GR55Patch[];
   connected: boolean;
+  diffSummary?: PatchDiffSummary;
+  defaultTargetIndex?: number;
   onConfirmWrite: (targetUserIndex: number, newName: string) => void;
   onClose: () => void;
 }
@@ -15,10 +18,12 @@ export const WritePatchModal: React.FC<WritePatchModalProps> = ({
   patch,
   userPatches,
   connected,
+  diffSummary,
+  defaultTargetIndex,
   onConfirmWrite,
   onClose,
 }) => {
-  const [targetIdx, setTargetIdx] = useState<number>(patch.userIndex ?? 0);
+  const [targetIdx, setTargetIdx] = useState<number>(patch.userIndex ?? defaultTargetIndex ?? 0);
   const [name, setName] = useState<string>(patch.name);
 
   return (
@@ -76,11 +81,39 @@ export const WritePatchModal: React.FC<WritePatchModalProps> = ({
             />
           </div>
 
+          {diffSummary && diffSummary.entries.length > 0 && (
+            <div className="rounded-lg bg-[#0d1016] border border-[#283040] overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-[#222938] flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                <span>Changes to write ({diffSummary.entries.length})</span>
+              </div>
+              <div className="max-h-36 overflow-y-auto divide-y divide-[#1b2230]">
+                {diffSummary.entries.map((entry, idx) => (
+                  <div
+                    key={`${entry.block}-${entry.label}-${idx}`}
+                    className="px-3 py-1.5 text-[11px] flex items-center justify-between gap-2"
+                  >
+                    <span className="text-slate-400 truncate">
+                      <strong className="text-slate-200">{entry.block}</strong> &middot;{' '}
+                      {entry.label}
+                    </span>
+                    <span className="font-mono-num text-[10px] shrink-0">
+                      <span className="text-slate-500">{entry.before}</span>
+                      <span className="text-slate-600 mx-1">&rarr;</span>
+                      <span className="text-amber-300">{entry.after}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-start gap-2 px-3 py-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
             <span>
               {connected
-                ? 'Existing data in the selected User slot on your GR-55 will be permanently overwritten.'
+                ? typeof patch.userIndex !== 'number' && typeof patch.presetIndex !== 'number'
+                  ? 'This Library patch will be written permanently into the selected User slot on your GR-55, overwriting what is currently there.'
+                  : 'Existing data in the selected User slot on your GR-55 will be permanently overwritten.'
                 : 'GR-55 is offline — changes will be saved to the local slot in this session.'}
             </span>
           </div>

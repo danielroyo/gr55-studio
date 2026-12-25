@@ -3,10 +3,11 @@ import {
   encodeNibblePair,
   fixPatchChecksums,
   GR55_PATCH_SIZE,
+  parseIncomingDt1,
   ui100ToMidi127,
   uiPanToMidi127,
 } from './sysex';
-import { GR55Patch, patchFromRawSyx, ROUTE_TO_BYTE } from './patchModel';
+import { GR55Patch, patchFromRawSyx, ROUTE_TO_BYTE, writeSyxByte } from './patchModel';
 
 /**
  * Exact byte copy table from GR-55FloorBoard sysxWriter.cpp (lines 263-294)
@@ -31,9 +32,74 @@ const G5L_TO_SYX_SLICES: Array<[g5lOffset: number, syxOffset: number, length: nu
 ];
 
 export interface ParsedPatchFile {
-  format: 'g5l' | 'syx';
+  format: 'g5l' | 'syx' | 'mid';
   fileName: string;
   patches: GR55Patch[];
+}
+
+function readVlq(bytes: Uint8Array, start: number): { value: number; next: number } {
+  let value = 0;
+  let pos = start;
+  for (let i = 0; i < 4 && pos < bytes.length; i++) {
+    const b = bytes[pos++];
+    value = (value << 7) | (b & 0x7f);
+    if ((b & 0x80) === 0) break;
+  }
+  return { value, next: pos };
+}
+
+function parseSmfMidPatches(
+  fileBytes: Uint8Array,
+  defaultSyxTemplate: Uint8Array,
+  fileName: string
+): GR55Patch[] {
+  const patches: GR55Patch[] = [];
+  let currentBuf: Uint8Array | null = null;
+  let currentHasData = false;
+
+  const flush = () => {
+    if (currentBuf && currentHasData) {
+      const fixed = fixPatchChecksums(currentBuf);
+      const label = `LIB ${String(patches.length + 1).padStart(2, '0')}`;
+      const patch = patchFromRawSyx(fixed, `imp-mid-${Date.now()}-${patches.length}`, label);
+      patches.push(patch);
+    }
+    currentBuf = null;
+    currentHasData = false;
+  };
+
+  for (let i = 0; i < fileBytes.length - 12; i++) {
+    if (fileBytes[i] !== 0xf0) continue;
+    const { value: len, next: dataStart } = readVlq(fileBytes, i + 1);
+    const dataEnd = dataStart + len;
+    if (len < 12 || dataEnd > fileBytes.length) continue;
+    if (fileBytes[dataEnd - 1] !== 0xf7) continue;
+
+    // Reconstruct full SysEx message [0xF0, ...payload, 0xF7]
+    const syxMsg = new Uint8Array(len + 1);
+    syxMsg[0] = 0xf0;
+    syxMsg.set(fileBytes.subarray(dataStart, dataEnd), 1);
+
+    const dt1 = parseIncomingDt1(syxMsg);
+    if (!dt1) continue;
+    const isPatchAddr = dt1.addr0 === 0x18 || (dt1.addr0 >= 0x20 && dt1.addr0 <= 0x22);
+    if (!isPatchAddr) continue;
+
+    if (dt1.lsb === 0x00 && dt1.offset === 0x00 && currentHasData) {
+      flush();
+    }
+    if (!currentBuf) {
+      currentBuf = new Uint8Array(defaultSyxTemplate);
+    }
+    for (let k = 0; k < dt1.data.length; k++) {
+      writeSyxByte(currentBuf, dt1.lsb, dt1.offset + k, dt1.data[k]);
+    }
+    currentHasData = true;
+    i = dataEnd - 1;
+  }
+
+  flush();
+  return patches;
 }
 
 function readAscii(bytes: Uint8Array, offset: number, length: number): string {
@@ -46,6 +112,17 @@ function readAscii(bytes: Uint8Array, offset: number, length: number): string {
 }
 
 /**
+ * Convert a raw 1223-byte .g5l patch payload slice into a checksum-verified 1333-byte .syx buffer.
+ */
+export function g5lSliceToSyx(slice: Uint8Array, defaultSyxTemplate: Uint8Array): Uint8Array {
+  const syxBuf = new Uint8Array(defaultSyxTemplate);
+  for (const [srcOff, dstOff, len] of G5L_TO_SYX_SLICES) {
+    syxBuf.set(slice.subarray(srcOff, srcOff + len), dstOff);
+  }
+  return fixPatchChecksums(syxBuf);
+}
+
+/**
  * Parse a GR-55 .g5l (Roland Librarian) or .syx (1333-byte) file into GR55Patch objects.
  */
 export function parsePatchFile(
@@ -55,11 +132,26 @@ export function parsePatchFile(
 ): ParsedPatchFile {
   const lower = fileName.toLowerCase();
 
+  // Standard MIDI File (.mid) containing GR-55 SysEx patch frames
+  const isMthd =
+    fileBytes.length >= 14 &&
+    fileBytes[0] === 0x4d &&
+    fileBytes[1] === 0x54 &&
+    fileBytes[2] === 0x68 &&
+    fileBytes[3] === 0x64;
+  if (isMthd || lower.endsWith('.mid')) {
+    const midPatches = parseSmfMidPatches(fileBytes, defaultSyxTemplate, fileName);
+    if (midPatches.length > 0) {
+      return { format: 'mid', fileName, patches: midPatches };
+    }
+    throw new Error(`No GR-55 patch data found in MIDI file: ${fileName}`);
+  }
+
   if (
     fileBytes.length === GR55_PATCH_SIZE ||
     (lower.endsWith('.syx') && fileBytes[0] === 0xf0 && fileBytes[1] === 0x41)
   ) {
-    const patch = patchFromRawSyx(fileBytes, `imp-syx-${Date.now()}`, 'IMP 01');
+    const patch = patchFromRawSyx(fileBytes, `imp-syx-${Date.now()}`, 'LIB 01');
     return { format: 'syx', fileName, patches: [patch] };
   }
 
@@ -73,12 +165,8 @@ export function parsePatchFile(
       const a = mStep + 10;
       if (a + 1223 > fileBytes.length) break;
 
-      const syxBuf = new Uint8Array(defaultSyxTemplate);
-      for (const [srcOff, dstOff, len] of G5L_TO_SYX_SLICES) {
-        syxBuf.set(fileBytes.subarray(a + srcOff, a + srcOff + len), dstOff);
-      }
-      const fixed = fixPatchChecksums(syxBuf);
-      const bankLabel = `IMP ${String(h + 1).padStart(2, '0')}`;
+      const fixed = g5lSliceToSyx(fileBytes.subarray(a, a + 1223), defaultSyxTemplate);
+      const bankLabel = `LIB ${String(h + 1).padStart(2, '0')}`;
       const patch = patchFromRawSyx(fixed, `imp-${Date.now()}-${h}`, bankLabel);
       if (!patch.name || patch.name === 'Init Patch') {
         const directName = readAscii(fileBytes, a + 1, 16);
@@ -112,6 +200,8 @@ export function exportPatchToSyx(patch: GR55Patch, defaultSyxTemplate: Uint8Arra
   }
 
   // LSB 02 -> dataStart 293
+  buf[293 + 0x24] = patch.gkSet & 0x7f;
+  buf[293 + 0x25] = patch.guitarOut & 0x7f;
   buf[293 + 0x2c] = patch.structure === 2 ? 1 : 0;
   buf[293 + 0x2d] = ROUTE_TO_BYTE[patch.modeling.route];
   buf[293 + 0x2e] = ROUTE_TO_BYTE[patch.normalPuRoute];
@@ -120,6 +210,11 @@ export function exportPatchToSyx(patch: GR55Patch, defaultSyxTemplate: Uint8Arra
   buf[293 + 0x31] = lvlLsb;
   buf[293 + 0x32] = patch.normalPuEnabled ? 0 : 1; // inverted
   buf[293 + 0x33] = patch.normalPuLevel & 0x7f;
+  buf[293 + 0x34] = patch.altTuning.enabled ? 1 : 0;
+  buf[293 + 0x35] = patch.altTuning.type & 0x7f;
+  const [tempoMsb, tempoLsb] = encodeNibblePair(patch.patchTempo);
+  buf[293 + 0x3c] = tempoMsb;
+  buf[293 + 0x3d] = tempoLsb;
 
   // Sends (bypass)
   buf[293 + 0x3e] = (patch.chorus.sendBypass ?? 0) & 0x7f;
@@ -193,8 +288,10 @@ export function exportPatchToSyx(patch: GR55Patch, defaultSyxTemplate: Uint8Arra
   buf[740 + 0x5c] = patch.mod.ns.release & 0x7f;
 
   // Modeling (LSB 10 -> dataStart 878)
-  buf[878 + 0x00] = patch.modeling.category & 0x7f;
-  buf[878 + 0x01] = patch.modeling.type & 0x7f;
+  const modCat = patch.modeling.category & 0x7f;
+  const modTypeOffset = modCat === 0 ? 0x01 : modCat === 1 ? 0x02 : modCat === 2 ? 0x03 : 0x04;
+  buf[878 + 0x00] = modCat;
+  buf[878 + modTypeOffset] = patch.modeling.type & 0x7f;
   buf[878 + 0x09] = patch.modeling.level & 0x7f;
   buf[878 + 0x0a] = patch.modeling.enabled ? 0 : 1; // inverted
 
@@ -217,6 +314,39 @@ export function exportPatchToSyx(patch: GR55Patch, defaultSyxTemplate: Uint8Arra
   buf[1166 + 0x16] = ROUTE_TO_BYTE[patch.pcm2.route];
 
   return fixPatchChecksums(buf);
+}
+
+/**
+ * Serialize multiple 1333-byte GR-55 .syx patch buffers into a single .g5l Librarian backup file.
+ * Mirrors GR-55FloorBoard bulkSaveDialog.cpp (writeG5L).
+ */
+export function exportPatchesToG5l(
+  syxBuffers: Uint8Array[],
+  defaultG5lTemplate: Uint8Array
+): Uint8Array {
+  const count = syxBuffers.length;
+  const headerLen = 160;
+  const chunkLen = 1239; // bytes 160..1398 of default.g5l
+  const out = new Uint8Array(headerLen + count * chunkLen);
+  out.set(defaultG5lTemplate.subarray(0, headerLen), 0);
+
+  let writePos = headerLen;
+  for (let i = 0; i < count; i++) {
+    const syx = syxBuffers[i];
+    const chunk = new Uint8Array(defaultG5lTemplate);
+    const a = 172;
+    for (const [g5lOff, syxOff, len] of G5L_TO_SYX_SLICES) {
+      chunk.set(syx.subarray(syxOff, syxOff + len), a + g5lOff);
+    }
+    chunk[162] = 0x04;
+    chunk[163] = 0xd3;
+    out.set(chunk.subarray(160, 160 + chunkLen), writePos);
+    writePos += chunkLen;
+  }
+
+  out[34] = (count >> 8) & 0xff;
+  out[35] = count & 0xff;
+  return out;
 }
 
 export function downloadBytes(bytes: Uint8Array, fileName: string): void {

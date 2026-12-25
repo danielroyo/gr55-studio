@@ -218,11 +218,11 @@ export const SignalChain: React.FC<SignalChainProps> = ({
     },
   ];
 
-  // Fixed destination Y coordinates on the SVG canvas (height = 216px) for both Structure 1 & 2
+  // Exact destination Y coordinates matching Column 3 (h=216px, p=8px, justify-between: 66/66/24)
   const destY = (route: LineRoute): number => {
     if (route === 'MFX') return 41;
-    if (route === 'AMP') return 114;
-    return 192;
+    if (route === 'AMP') return 129;
+    return 196;
   };
 
   return (
@@ -375,7 +375,37 @@ export const SignalChain: React.FC<SignalChainProps> = ({
         </svg>
 
         {/* Column 3: Processing Engine (fixed X thirds: 1/3 AMP, 2/3 MOD, 3/3 MFX & fixed Y) */}
-        <div className="flex-1 min-w-[380px] flex flex-col justify-between h-[216px] bg-[#0f131b] border border-[#222938] rounded-xl p-2 relative">
+        <div className="flex-1 min-w-[380px] flex flex-col justify-between h-[216px] bg-[#0f131b] border border-[#222938] rounded-xl py-2 pl-0 pr-7 relative">
+          {/* Output merge bus INSIDE the processing box -> exits at right edge (y=108) */}
+          <svg
+            viewBox="0 0 28 216"
+            className="absolute right-0 top-0 w-7 h-full pointer-events-none"
+            aria-hidden="true"
+          >
+            {patch.structure === 1 && (
+              <path
+                d="M 0 41 C 14 41, 14 108, 28 108"
+                fill="none"
+                stroke="#f59e0b"
+                strokeWidth="1.8"
+                strokeOpacity="0.7"
+              />
+            )}
+            <path
+              d="M 0 129 C 14 129, 14 108, 28 108"
+              fill="none"
+              stroke="#06b6d4"
+              strokeWidth="1.8"
+              strokeOpacity="0.65"
+            />
+            <path
+              d="M 0 196 C 14 196, 14 108, 28 108"
+              fill="none"
+              stroke="#64748b"
+              strokeWidth="1.5"
+              strokeOpacity="0.6"
+            />
+          </svg>
           {patch.structure === 1 ? (
             <>
               {/* Upper Parallel Lane (fixed h-[66px]): MFX centered in 3/3 */}
@@ -408,9 +438,9 @@ export const SignalChain: React.FC<SignalChainProps> = ({
               </div>
 
               {/* Bottom Bypass Lane (fixed h-[24px]) */}
-              <div className="relative flex items-center h-[24px] px-1">
-                <div className="flex-1 h-[2px] bg-slate-500/60 rounded-full relative">
-                  <span className="absolute -top-0.5 left-2 -translate-y-full text-[8px] font-mono-num uppercase text-slate-400">
+              <div className="relative flex items-center h-[24px]">
+                <div className="flex-1 h-[2px] bg-slate-500/60 relative">
+                  <span className="absolute -top-0.5 left-3 -translate-y-full text-[8px] font-mono-num uppercase text-slate-400">
                     BYPS Dry Path → Sends / EQ
                   </span>
                 </div>
@@ -421,7 +451,7 @@ export const SignalChain: React.FC<SignalChainProps> = ({
               {/* Upper Lane (fixed h-[66px]): MFX direct input runs across 1/3 + 2/3 and drops at left of 3/3 */}
               <div className="relative h-[66px]">
                 <div className="absolute left-0 right-[33.333%] top-1/2 -translate-y-1/2 h-[2px] bg-amber-500/80">
-                  <span className="absolute -top-0.5 left-2 -translate-y-full text-[8px] font-mono-num text-amber-400">
+                  <span className="absolute -top-0.5 left-3 -translate-y-full text-[8px] font-mono-num text-amber-400">
                     MFX Direct Input →
                   </span>
                 </div>
@@ -450,9 +480,9 @@ export const SignalChain: React.FC<SignalChainProps> = ({
               </div>
 
               {/* Bottom Bypass Lane (fixed h-[24px]) */}
-              <div className="relative flex items-center h-[24px] px-1">
-                <div className="flex-1 h-[2px] bg-slate-500/60 rounded-full relative">
-                  <span className="absolute -top-0.5 left-2 -translate-y-full text-[8px] font-mono-num uppercase text-slate-400">
+              <div className="relative flex items-center h-[24px]">
+                <div className="flex-1 h-[2px] bg-slate-500/60 relative">
+                  <span className="absolute -top-0.5 left-3 -translate-y-full text-[8px] font-mono-num uppercase text-slate-400">
                     BYPS Dry Path → Sends / EQ
                   </span>
                 </div>
@@ -461,11 +491,12 @@ export const SignalChain: React.FC<SignalChainProps> = ({
           )}
         </div>
 
-        {/* Connector to Parallel Sends */}
-        <svg width="24" height="216" className="shrink-0" aria-hidden="true">
-          <path d="M 0 108 C 10 108, 10 34, 24 34" fill="none" stroke="#10b981" strokeWidth="1.5" strokeOpacity="0.6" />
-          <path d="M 0 108 L 24 108" fill="none" stroke="#8b5cf6" strokeWidth="1.5" strokeOpacity="0.6" />
-          <path d="M 0 108 C 10 108, 10 182, 24 182" fill="none" stroke="#3b82f6" strokeWidth="1.5" strokeOpacity="0.6" />
+        {/* Connector from single exit dot (outside right border) to parallel sends (DLY / REV / CHO) */}
+        <svg width="28" height="216" className="shrink-0 overflow-visible" aria-hidden="true">
+          <path d="M 4 108 C 12 108, 12 34, 28 34" fill="none" stroke="#10b981" strokeWidth="1.5" strokeOpacity="0.6" />
+          <path d="M 4 108 L 28 108" fill="none" stroke="#8b5cf6" strokeWidth="1.5" strokeOpacity="0.6" />
+          <path d="M 4 108 C 12 108, 12 182, 28 182" fill="none" stroke="#3b82f6" strokeWidth="1.5" strokeOpacity="0.6" />
+          <circle cx="3" cy="108" r="3.5" fill="#94a3b8" />
         </svg>
 
         {/* Column 4: Parallel Ambience Sends (DLY | REV | CHO) */}

@@ -7,7 +7,10 @@ import {
   parseGkSet,
   parseMidiState,
   parseSetupState,
+  parseSystemSyx,
+  serializeSystemToSyx,
 } from '../core/systemModel';
+import { downloadBytes } from '../core/g5lParser';
 import { gr55Midi } from '../core/webMidi';
 
 /**
@@ -47,6 +50,38 @@ export function useSystemState(midiConnected: boolean) {
     [midiConnected, systemState.gkSetsLoaded]
   );
 
+  const exportSystemSyx = useCallback(
+    (onNotify?: (msg: string) => void) => {
+      const syx = serializeSystemToSyx(systemState);
+      downloadBytes(syx, 'gr55-system-backup.syx');
+      onNotify?.('Exported System backup to gr55-system-backup.syx.');
+    },
+    [systemState]
+  );
+
+  const importSystemSyxFile = useCallback(
+    async (file: File, onNotify?: (msg: string) => void) => {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const { frames, nextState } = parseSystemSyx(bytes);
+        setSystemState(nextState);
+        if (midiConnected) {
+          frames.forEach((f, idx) => {
+            window.setTimeout(() => {
+              gr55Midi.sendSystemParameter(f.lsb, f.offset, Array.from(f.data));
+            }, idx * 45);
+          });
+          onNotify?.(`Restored ${frames.length} System block(s) from ${file.name} to GR-55.`);
+        } else {
+          onNotify?.(`Loaded ${frames.length} System block(s) from ${file.name} (offline).`);
+        }
+      } catch (err) {
+        onNotify?.(err instanceof Error ? err.message : 'Failed to read System .syx file.');
+      }
+    },
+    [midiConnected]
+  );
+
   const setup = useMemo(() => parseSetupState(systemState), [systemState]);
   const midi = useMemo(() => parseMidiState(systemState), [systemState]);
   const gkSets = useMemo(
@@ -66,5 +101,7 @@ export function useSystemState(midiConnected: boolean) {
     syncSystemCore,
     ensureGkSetsLoaded,
     refreshGkSets,
+    exportSystemSyx,
+    importSystemSyxFile,
   };
 }
