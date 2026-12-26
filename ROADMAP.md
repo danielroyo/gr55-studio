@@ -76,12 +76,23 @@ Editor Web & Desktop moderno para o **Roland GR-55 Guitar Synthesizer**.
 
 ---
 
-## Fase 6 — Layout Responsivo & Adaptação de Telas
+## Fase 6 — Quick Wins de UX, `Settings`, Workspace & Produtividade Imediata
+*Objetivo: entregas rápidas de alto impacto prático reaproveitando engines já prontas no código.*
+
+- [ ] **Polimento do `HeaderBar` & `BottomBar`:** reduzir a largura do display do patch atual (compatível com o limite de 16 caracteres), renomear `AUTO` → `AUTO SYNC`, destacar o botão `? Help & Links` no topo (incluindo GitHub do projeto e documentação) e identificar claramente o medidor da `BottomBar` como `PATCH LVL`
+- [ ] **Modal de `Settings` & Workspace:** temas visuais (*Dark / High-Contrast / Light*), preferências do usuário (Auto-Sync padrão, `Verify Flash after Write` padrão, comportamento de clique na sidebar) e botões de **Export / Import Workspace** (`.json` com `My Library`, `Block Presets`, `Notes` e `★ Favoritos`) + limpeza de cache local
+- [ ] **MIDI Monitor / Debug Drawer:** abrir histórico ao vivo de mensagens `TX/RX` SysEx (com filtro e botão copiar) ao clicar na linha `TX: F0 41 10…` do rodapé
+- [ ] **Modal Expandido nos módulos do Editor:** botão para abrir módulos densos (`PCM 1/2`, `EQ`, `Assigns 1–8`, etc.) em modal amplo com mais espaço e menos scroll
+- [ ] **Importar bloco direto de qualquer patch (*Cherry-Pick*):** opção no menu de contexto (`Community`, `My Library` ou `User`) para copiar apenas um módulo (`AMP`, `MOD`, `MFX`, `PCM 1`, `EQ`, etc.) direto para o patch atual sem sobrescrever o restante
+
+---
+
+## Fase 7 — Layout Responsivo & Adaptação de Telas
 *Objetivo: manter a interface confortável e sem quebras desde notebooks compactos (1280×720 / 1366×768) e tablets até monitores ultrawide.*
 
 - [ ] **Sidebar retrátil / fixável (`Pin / Collapse`):** botão para esconder ou fixar a `Patch Library` lateral (e modo drawer sobreposto em telas estreitas), liberando largura útil para o `Patch Editor` e o `Patch Manager`
-- [ ] **Seletor de abas adaptativo (dropdown compacto):** em janelas estreitas, colapsar os grupos de abas (`Edit / Master / Pedal / GK / Assigns`, `Setup & Audio / Pedal / MIDI / GK Sets`, `User / Library / Presets` e `My Library / Community`) em um botão único mostrando a aba ativa com seta para baixo (`▾`) estilo dropdown
 - [ ] **Cadeia de Sinais (`SignalChain`) recolhível (`Fold`) / compacta:** botão no card de estrutura para recolher o diagrama para uma barra resumida de 1 linha (ou ocultar totalmente), liberando altura vertical para os editores de parâmetros em notebooks
+- [ ] **Seletor de abas adaptativo (dropdown compacto):** em janelas estreitas, colapsar os grupos de abas (`Edit / Master / Pedal / GK / Assigns`, `Setup & Audio / Pedal / MIDI / GK Sets`, `User / Library / Presets` e `My Library / Community`) em um botão único mostrando a aba ativa com seta para baixo (`▾`) estilo dropdown
 - [ ] **Cabeçalho e barra de ações com overflow inteligente:** em telas menores, compactar botões secundários (`Init`, `Revert`, `Undo/Redo`, `A|B`, `Export/Backup`) para ícone + tooltip ou menu `⋯`, evitando quebra do topo em múltiplas linhas
 - [ ] **Tabelas responsivas no `Patch Manager`:** priorizar colunas essenciais (`Slot`, `Name`, `Actions`) em larguras reduzidas, ocultando ou condensando colunas secundárias (`FX`, `Notes`, `AMP · MOD · MFX`) para evitar scroll horizontal excessivo
 - [ ] **Empilhamento fluido de editores e gráficos (EQ / AMP):** reorganizar painéis lado a lado (knobs + gráfico) em pilha vertical automaticamente abaixo do breakpoint, preservando legibilidade dos knobs e curvas
@@ -89,25 +100,26 @@ Editor Web & Desktop moderno para o **Roland GR-55 Guitar Synthesizer**.
 
 ---
 
-## Fase 7 — Visualizadores Interativos (PCM / Guitarra) & Produtividade de Biblioteca
-*Objetivo: tornar parâmetros de síntese mais intuitivos para guitarristas e agilizar a organização e reaproveitamento de timbres.*
+## Fase 8 — Visualizadores Interativos (PCM / Guitarra) & Bank Organizer
+*Objetivo: tornar parâmetros de síntese mais intuitivos para guitarristas e agilizar a organização de bancos.*
 
-- [ ] **Gráfico de Envelope ADSR ao vivo no PCM (`TVF` / `TVA` / `Pitch Env`):** curva interativa *Attack → Decay → Sustain → Release* atualizada em tempo real ao girar os knobs
-- [ ] **Curva de Filtro (`TVF`) no PCM:** visualização gráfica do filtro (`LPF / BPF / HPF / PKG`) reagindo dinamicamente ao *Cutoff* e ao pico de *Resonance*
-- [ ] **Forma de onda do `LFO 1 / LFO 2`:** desenho da onda selecionada (`SIN`, `TRI`, `SAW`, `SQR`, `RND`, etc.) com indicação visual da velocidade / figura musical ligada ao BPM
 - [ ] **Visualização das 6 cordas (`E A D G B e`):**
   - No **`Alt Tuning` / `12-String`**: exibir a afinação resultante corda por corda em tempo real (`D A D G A D`, `-2`, `+12`, etc.)
   - No **`String Level` (PCM / Modeling)** e **`GK Sensitivity` (`GK Sets`)**: 6 barras/faders verticais lado a lado para balanceamento visual rápido entre as cordas
+- [ ] **Gráfico de Envelope ADSR ao vivo no PCM (`TVF` / `TVA` / `Pitch Env`):** curva interativa *Attack → Decay → Sustain → Release* atualizada em tempo real ao girar os knobs
+- [ ] **Curva de Filtro (`TVF`) no PCM:** visualização gráfica do filtro (`LPF / BPF / HPF / PKG`) reagindo dinamicamente ao *Cutoff* e ao pico de *Resonance*
+- [ ] **Forma de onda do `LFO 1 / LFO 2`:** desenho da onda selecionada (`SIN`, `TRI`, `SAW`, `SQR`, `RND`, etc.) com indicação visual da velocidade / figura musical ligada ao BPM
 - [ ] **Browser inteligente de 910 Timbres PCM:** seletor com categorias musicais (*Piano, Organ, Strings, Brass, Lead, Pad, Bass, Drums/FX*), favoritos (`★`) de timbres PCM e preview rápido navegando por setas `↑/↓` direto na pedaleira
 - [ ] **Reordenar Bancos `USER` com Drag & Drop (*Bank Organizer*):** arrastar patches para trocar slots (`U01-1`..`U99-3`) ou abrir espaços entre músicas e aplicar todas as mudanças em lote no GR-55
-- [ ] **Importar bloco direto de qualquer patch (*Cherry-Pick*):** opção no menu de contexto (`Community`, `My Library` ou `User`) para copiar apenas um módulo (`AMP`, `MOD`, `MFX`, `PCM 1`, `EQ`, etc.) direto para o patch atual sem sobrescrever o restante
 
 ---
 
-## Fase 8 — App Desktop Nativo (Tauri)
-*Objetivo: empacotamento leve para distribuição sem navegador.*
+## Fase 9 — App Desktop Nativo (Tauri) & Recursos Avançados
+*Objetivo: empacotamento leve para distribuição sem navegador e recursos dependentes de janela/áudio nativos.*
 
 - [ ] Empacotar a mesma interface como `.exe`/`.dmg` leve (~10–15 MB) com **Tauri** e acesso direto à pasta local de `.g5l` / backups
+- [ ] **Janelas separadas (*Pop-out* sem barras):** abrir módulos do editor em janelas nativas *frameless* / *always-on-top*
+- [ ] **VU Meter de áudio real (opcional):** leitura da entrada USB da GR-55 via Web Audio API na `BottomBar`
 
 ---
 
