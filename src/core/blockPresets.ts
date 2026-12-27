@@ -98,6 +98,38 @@ export function applyBlockSnapshot(
   return { nextRawSyx, frames };
 }
 
+export interface CherryPickOption {
+  id: string;
+  label: string;
+  sourceBlock: PresettableBlockId;
+  targetBlock: PresettableBlockId;
+}
+
+export const CHERRY_PICK_OPTIONS: ReadonlyArray<CherryPickOption> = [
+  { id: 'pcm1', label: 'PCM 1', sourceBlock: 'pcm1', targetBlock: 'pcm1' },
+  { id: 'pcm2', label: 'PCM 2', sourceBlock: 'pcm2', targetBlock: 'pcm2' },
+  { id: 'pcm1-2', label: 'PCM 1 → 2', sourceBlock: 'pcm1', targetBlock: 'pcm2' },
+  { id: 'pcm2-1', label: 'PCM 2 → 1', sourceBlock: 'pcm2', targetBlock: 'pcm1' },
+  { id: 'modeling', label: 'Modeling', sourceBlock: 'modeling', targetBlock: 'modeling' },
+  { id: 'amp', label: 'AMP', sourceBlock: 'amp', targetBlock: 'amp' },
+  { id: 'mod', label: 'MOD', sourceBlock: 'mod', targetBlock: 'mod' },
+  { id: 'mfx', label: 'MFX', sourceBlock: 'mfx', targetBlock: 'mfx' },
+  { id: 'delay', label: 'Delay', sourceBlock: 'delay', targetBlock: 'delay' },
+  { id: 'reverb', label: 'Reverb', sourceBlock: 'reverb', targetBlock: 'reverb' },
+  { id: 'chorus', label: 'Chorus', sourceBlock: 'chorus', targetBlock: 'chorus' },
+  { id: 'eq', label: 'Master EQ', sourceBlock: 'eq', targetBlock: 'eq' },
+];
+
+export function cherryPickBlock(
+  sourceSyx: Uint8Array,
+  destSyx: Uint8Array,
+  sourceBlock: PresettableBlockId,
+  targetBlock: PresettableBlockId
+): { nextRawSyx: Uint8Array; frames: Array<[number, number, number[]]> } {
+  const slices = extractBlockSnapshot(sourceSyx, sourceBlock);
+  return applyBlockSnapshot(destSyx, targetBlock, slices);
+}
+
 export function loadBlockPresets(): SavedBlockPreset[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);

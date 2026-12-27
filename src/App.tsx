@@ -13,11 +13,9 @@ import {
   BottomSectionId,
   createDefaultPatch,
   EditorTabId,
+  extractChangedBlockFrames,
   GR55Patch,
-  INITIAL_LEAD_PATCHES,
-  INITIAL_OTHER_PATCHES,
   INITIAL_PRESET_PATCHES,
-  INITIAL_RHYTHM_PATCHES,
   INITIAL_USER_PATCHES,
   LineRoute,
   MidiFrame,
@@ -27,48 +25,40 @@ import {
 } from './core/patchModel';
 import { encodeNibblePair } from './core/sysex';
 import { downloadBytes, exportPatchToSyx, parsePatchFile } from './core/g5lParser';
-import { gr55Midi, MidiConnectionState } from './core/webMidi';
+import { gr55Midi } from './core/webMidi';
 import {
   applyBlockSnapshot,
+  cherryPickBlock,
   PresettableBlockId,
   SavedBlockPreset,
   serializeBlockPresetsJson,
 } from './core/blockPresets';
-import {
-  decodeUserCacheSyx,
-  getPatchDescKey,
-  loadImportedPatches,
-  loadPatchDescriptions,
-  loadUserPatchCache,
-  renumberImportedPatches,
-  saveImportedPatches,
-  savePatchDescriptions,
-  saveUserPatchCache,
-} from './core/patchMetadata';
+import { renumberImportedPatches } from './core/patchMetadata';
 import {
   findImportedByName,
-  findImportNameConflicts,
-  ImportConflictStrategy,
-  mergeImportedBatch,
+  mergeWorkspacePatches,
   savePatchToManagerList,
 } from './core/managerLibrary';
 import {
   CommunityPatchEntry,
-  fetchCommunityLibrary,
   materializeCommunityPatch,
 } from './core/communityLibrary';
-import { loadFavorites, saveFavorites } from './core/patchFilters';
 import {
-  loadImportedPatchesIdb,
-  loadUserCacheIdb,
-  saveImportedPatchesIdb,
+  buildSnapshotExportPatches,
+  SafetySnapshotEntry,
   saveUserCacheIdb,
+  serializeWorkspaceBackup,
 } from './storage/patchStorage';
 import { useSystemState } from './hooks/useSystemState';
 import { useBlockPresets } from './hooks/useBlockPresets';
 import { useBulkTransfer } from './hooks/useBulkTransfer';
 import { usePatchHistory } from './hooks/usePatchHistory';
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
+import { useUserSettings } from './hooks/useUserSettings';
+import { useMidiMonitor } from './hooks/useMidiMonitor';
+import { useMidiConnection } from './hooks/useMidiConnection';
+import { usePatchLibrary } from './hooks/usePatchLibrary';
+import { useSafetySnapshots } from './hooks/useSafetySnapshots';
 import { HeaderBar } from './components/HeaderBar';
 import { LibraryBank, PatchSidebar } from './components/PatchSidebar';
 import { SignalChain } from './components/SignalChain';
@@ -83,24 +73,86 @@ import { WritePatchModal } from './components/WritePatchModal';
 import { ImportConflictModal, SaveToManagerModal } from './components/ManagerConflictModals';
 import { MidiPortModal } from './components/MidiPortModal';
 import { AboutModal } from './components/AboutModal';
+import {
+  SettingsModal,
+  WorkspaceImportData,
+  WorkspaceImportOptions,
+} from './components/SettingsModal';
+import { MidiMonitorDrawer } from './components/MidiMonitorDrawer';
+import { ConfirmModal } from './components/ConfirmModal';
 
 export default function App() {
-  const [userPatches, setUserPatches] = useState<GR55Patch[]>(() => {
-    const cache = loadUserPatchCache();
-    return INITIAL_USER_PATCHES.map((p) => {
-      if (typeof p.userIndex !== 'number') return p;
-      const hit = cache[p.userIndex];
-      if (!hit) return p;
-      const syx = decodeUserCacheSyx(hit.b64);
-      return syx ? { ...p, name: hit.name || p.name, rawSyx: syx } : p;
-    });
+  const [sidebarBank, setSidebarBank] = useState<LibraryBank>('user');
+  const [patchViewTab, setPatchViewTab] = useState<'edit' | 'master' | 'pedals' | 'assigns'>('edit');
+  const [selectedTab, setSelectedTab] = useState<EditorTabId>('amp');
+  const [bottomSection, setBottomSection] = useState<BottomSectionId>('editor');
+  const [defaultSyx, setDefaultSyx] = useState<Uint8Array>(new Uint8Array(1333));
+  const [hardwareSlot, setHardwareSlot] = useState<{ label: string; userIndex?: number } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [detailScanning, setDetailScanning] = useState(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3200);
+  }, []);
+
+  const { settings, updateSettings, resetSettings } = useUserSettings();
+  const midiMonitor = useMidiMonitor();
+  const safetySnapshots = useSafetySnapshots();
+
+  const clearHardwareSlot = useCallback(() => setHardwareSlot(null), []);
+  const {
+    midiState,
+    setMidiState,
+    autoSync,
+    setAutoSync,
+    midiPortModalOpen,
+    setMidiPortModalOpen,
+    handleConnectMidiPort,
+    handleOpenMidiPorts,
+    handleDisconnectMidi,
+    handleToggleMidi,
+  } = useMidiConnection({
+    autoSyncDefault: settings.autoSyncDefault,
+    onNotify: showToast,
+    onDisconnectCleanup: clearHardwareSlot,
   });
-  const [leadPatches] = useState<GR55Patch[]>(INITIAL_LEAD_PATCHES);
-  const [rhythmPatches] = useState<GR55Patch[]>(INITIAL_RHYTHM_PATCHES);
-  const [otherPatches] = useState<GR55Patch[]>(INITIAL_OTHER_PATCHES);
-  const [importedPatches, setImportedPatches] = useState<GR55Patch[]>(() =>
-    loadImportedPatches()
-  );
+
+  const activateImportedBank = useCallback(() => setSidebarBank('imported'), []);
+  const {
+    userPatches,
+    setUserPatches,
+    userPatchesRef,
+    leadPatches,
+    rhythmPatches,
+    otherPatches,
+    importedPatches,
+    setImportedPatches,
+    communityEntries,
+    communityCategories,
+    communityLoading,
+    communityError,
+    ensureCommunityLoaded,
+    handlePromoteCommunitySelected,
+    favorites,
+    setFavorites,
+    handleToggleFavorite,
+    patchDescriptions,
+    setPatchDescriptions,
+    handleSavePatchDescription,
+    pendingImport,
+    setPendingImport,
+    applyImportBatch,
+    handleImportFile,
+    handleClearUserCache,
+  } = usePatchLibrary({
+    defaultSyx,
+    scanningNames: midiState.scanningNames,
+    detailScanning,
+    onNotify: showToast,
+    onImportedBankActivated: activateImportedBank,
+  });
+
   const [activePatch, setActivePatch] = useState<GR55Patch>(() => {
     const first = userPatches[0];
     if (first?.rawSyx && first.rawSyx.length >= 1333) {
@@ -110,90 +162,67 @@ export default function App() {
     }
     return INITIAL_USER_PATCHES[0];
   });
-  const [defaultSyx, setDefaultSyx] = useState<Uint8Array>(new Uint8Array(1333));
 
-  useEffect(() => {
-    saveImportedPatches(importedPatches);
-    void saveImportedPatchesIdb(importedPatches);
-  }, [importedPatches]);
-
-  useEffect(() => {
-    let active = true;
-    void loadImportedPatchesIdb().then((patches) => {
-      if (active && patches && patches.length > importedPatches.length) {
-        setImportedPatches(patches);
-      }
-    });
-    void loadUserCacheIdb().then((cache) => {
-      if (!active || !cache) return;
-      setUserPatches((prev) =>
-        prev.map((p) => {
-          if (typeof p.userIndex !== 'number' || p.rawSyx) return p;
-          const hit = cache[p.userIndex];
-          return hit ? { ...p, name: hit.name || p.name, rawSyx: new Uint8Array(hit.rawSyx) } : p;
-        })
-      );
-    });
-    return () => {
-      active = false;
-    };
-  // Hydrate once on mount from IndexedDB (with localStorage migration)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const [sidebarBank, setSidebarBank] = useState<LibraryBank>('user');
-  const [patchViewTab, setPatchViewTab] = useState<'edit' | 'master' | 'pedals' | 'assigns'>('edit');
-  const [selectedTab, setSelectedTab] = useState<EditorTabId>('amp');
-  const [bottomSection, setBottomSection] = useState<BottomSectionId>('editor');
-  const [midiState, setMidiState] = useState<MidiConnectionState>(gr55Midi.getState());
   const system = useSystemState(midiState.connected);
   const handleSystemFrameRef = useRef(system.handleSystemFrame);
   useEffect(() => {
     handleSystemFrameRef.current = system.handleSystemFrame;
   }, [system.handleSystemFrame]);
   const [isDirty, setIsDirty] = useState(false);
-  const [autoSync, setAutoSync] = useState(false);
   const [writeModalOpen, setWriteModalOpen] = useState(false);
   const [abComparingOriginal, setAbComparingOriginal] = useState(false);
   const abEditedPatchRef = useRef<GR55Patch | null>(null);
   const [pendingPatch, setPendingPatch] = useState<GR55Patch | null>(null);
-  const [hardwareSlot, setHardwareSlot] = useState<{ label: string; userIndex?: number } | null>(null);
+  const [pendingSnapshot, setPendingSnapshot] = useState<SafetySnapshotEntry | null>(null);
   const [saveManagerTarget, setSaveManagerTarget] = useState<GR55Patch | null>(null);
-  const [pendingImport, setPendingImport] = useState<{
-    fileName: string;
-    patches: GR55Patch[];
-    duplicateNames: string[];
-  } | null>(null);
-  const [communityEntries, setCommunityEntries] = useState<CommunityPatchEntry[]>([]);
-  const [communityCategories, setCommunityCategories] = useState<string[]>([]);
-  const [communityLoading, setCommunityLoading] = useState(false);
-  const [communityError, setCommunityError] = useState<string | null>(null);
-  const communityRequestedRef = useRef(false);
-  const [favorites, setFavorites] = useState<Set<string>>(() => new Set(loadFavorites()));
-  const [midiPortModalOpen, setMidiPortModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [midiMonitorOpen, setMidiMonitorOpen] = useState(false);
+  const [moduleModalOpen, setModuleModalOpen] = useState(false);
   const [copiedPatch, setCopiedPatch] = useState<{ name: string; rawSyx: Uint8Array } | null>(null);
+  const [initConfirmOpen, setInitConfirmOpen] = useState(false);
+  const [pendingPasteTarget, setPendingPasteTarget] = useState<GR55Patch | null>(null);
+  const [pendingExternalPatch, setPendingExternalPatch] = useState<GR55Patch | null>(null);
+  const blockFrameTimersRef = useRef<number[]>([]);
+  const writingPatchRef = useRef(false);
 
-  useEffect(() => {
-    saveFavorites(favorites);
-  }, [favorites]);
-
-  const handleToggleFavorite = useCallback((favKey: string) => {
-    setFavorites((prev) => {
-      const next = new Set(prev);
-      if (next.has(favKey)) next.delete(favKey);
-      else next.add(favKey);
-      return next;
-    });
+  const clearBlockFrameTimers = useCallback(() => {
+    for (const id of blockFrameTimersRef.current) window.clearTimeout(id);
+    blockFrameTimersRef.current = [];
   }, []);
-  const [patchDescriptions, setPatchDescriptions] = useState<Record<string, string>>(() =>
-    loadPatchDescriptions()
-  );
-  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => () => clearBlockFrameTimers(), [clearBlockFrameTimers]);
 
   useEffect(() => {
-    savePatchDescriptions(patchDescriptions);
-  }, [patchDescriptions]);
+    if (!settings.midiMonitorEnabled && midiMonitorOpen) {
+      setMidiMonitorOpen(false);
+    }
+  }, [settings.midiMonitorEnabled, midiMonitorOpen]);
+
+  useEffect(() => {
+    if (bottomSection !== 'editor' || patchViewTab !== 'edit') {
+      setModuleModalOpen(false);
+    }
+  }, [bottomSection, patchViewTab]);
+
+  useEffect(() => {
+    if (!moduleModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModuleModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [moduleModalOpen]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   const patchHistory = usePatchHistory();
 
@@ -204,7 +233,6 @@ export default function App() {
   );
   const activeSlotKeyRef = useRef<string>(INITIAL_USER_PATCHES[0].id);
   const activePatchRef = useRef<GR55Patch>(activePatch);
-  const userPatchesRef = useRef<GR55Patch[]>(userPatches);
   const isDirtyRef = useRef<boolean>(false);
   const isImportedActiveRef = useRef<boolean>(false);
   const lastEditRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
@@ -214,10 +242,6 @@ export default function App() {
   }, [activePatch]);
 
   useEffect(() => {
-    userPatchesRef.current = userPatches;
-  }, [userPatches]);
-
-  useEffect(() => {
     isDirtyRef.current = isDirty;
   }, [isDirty]);
 
@@ -225,11 +249,6 @@ export default function App() {
     isImportedActiveRef.current =
       typeof activePatch.userIndex !== 'number' && typeof activePatch.presetIndex !== 'number';
   }, [activePatch.userIndex, activePatch.presetIndex]);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3200);
-  }, []);
 
   const blockPresets = useBlockPresets();
 
@@ -271,8 +290,32 @@ export default function App() {
     );
   }, []);
 
-  const bulkTransfer = useBulkTransfer(defaultSyx, showToast, handleSlotRestored, handleSlotInspected);
+  const handleBeforeRestoreSlot = useCallback(
+    async (userIndex: number, incomingName: string) => {
+      const cached = userPatchesRef.current.find((p) => p.userIndex === userIndex);
+      await safetySnapshots.captureSlotSnapshot({
+        userIndex,
+        cachedPatch: cached,
+        overwrittenBy: incomingName,
+        reason: 'restore',
+        connected: midiState.connected,
+      });
+    },
+    [safetySnapshots.captureSlotSnapshot, midiState.connected]
+  );
+
+  const bulkTransfer = useBulkTransfer(
+    defaultSyx,
+    showToast,
+    handleSlotRestored,
+    handleSlotInspected,
+    handleBeforeRestoreSlot
+  );
   const { scanUserDetails } = bulkTransfer;
+
+  useEffect(() => {
+    setDetailScanning(bulkTransfer.detailScan !== null);
+  }, [bulkTransfer.detailScan]);
 
   const prevScanningNamesRef = useRef(false);
   const autoDetailScannedRef = useRef(false);
@@ -294,15 +337,6 @@ export default function App() {
     prevScanningNamesRef.current = midiState.scanningNames;
   }, [midiState.connected, midiState.scanningNames, userPatches, scanUserDetails]);
 
-  useEffect(() => {
-    if (midiState.scanningNames || bulkTransfer.detailScan) return;
-    const timer = window.setTimeout(() => {
-      saveUserPatchCache(userPatches);
-      void saveUserCacheIdb(userPatches);
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [midiState.scanningNames, bulkTransfer.detailScan, userPatches]);
-
   const handleInspectUserSlot = useCallback(
     async (userIndex: number) => {
       const syx = await bulkTransfer.inspectUserSlot(userIndex);
@@ -322,7 +356,7 @@ export default function App() {
             ? { ...p, name: parsed.name, rawSyx: new Uint8Array(syx) }
             : p
         );
-        saveUserPatchCache(next);
+        void saveUserCacheIdb(next);
         return next;
       });
     },
@@ -360,6 +394,7 @@ export default function App() {
 
   const applyRawPatchFrames = useCallback(
     (nextRawSyx: Uint8Array, frames: Array<[number, number, number[]]>, toastMsg?: string) => {
+      clearBlockFrameTimers();
       setAbComparingOriginal(false);
       abEditedPatchRef.current = null;
       const prev = activePatchRef.current;
@@ -378,12 +413,16 @@ export default function App() {
 
       if (midiState.connected) {
         frames.forEach(([lsb, off, bytes], idx) => {
-          window.setTimeout(() => gr55Midi.sendMultiByteParameter(lsb, off, bytes), idx * 15);
+          const tid = window.setTimeout(() => {
+            blockFrameTimersRef.current = blockFrameTimersRef.current.filter((x) => x !== tid);
+            gr55Midi.sendMultiByteParameter(lsb, off, bytes);
+          }, idx * 15);
+          blockFrameTimersRef.current.push(tid);
         });
       }
       if (toastMsg) showToast(toastMsg);
     },
-    [midiState.connected, showToast, patchHistory.pushSnapshot]
+    [clearBlockFrameTimers, midiState.connected, showToast, patchHistory.pushSnapshot]
   );
 
   const blockPresetController = useMemo(
@@ -427,18 +466,6 @@ export default function App() {
     [blockPresets, activePatch.rawSyx, applyRawPatchFrames, showToast]
   );
 
-  const handleSavePatchDescription = useCallback((patch: GR55Patch, desc: string) => {
-    const key = getPatchDescKey(patch);
-    setPatchDescriptions((prev) => {
-      if (!desc) {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      }
-      return { ...prev, [key]: desc };
-    });
-  }, []);
-
   const handleExportBlockPresets = useCallback(
     (selectedIds?: string[]) => {
       const list =
@@ -465,6 +492,264 @@ export default function App() {
     [blockPresets, showToast]
   );
 
+  const handleExportWorkspace = useCallback(() => {
+    const json = serializeWorkspaceBackup({
+      userSettings: settings,
+      importedPatches,
+      blockPresets: blockPresets.allPresets,
+      patchDescriptions,
+      favorites,
+      safetySnapshots: safetySnapshots.snapshots,
+    });
+    downloadBytes(new TextEncoder().encode(json), 'gr55-studio-workspace.json');
+    showToast('Exported GR-55 Studio workspace backup.');
+  }, [
+    settings,
+    importedPatches,
+    blockPresets.allPresets,
+    patchDescriptions,
+    favorites,
+    safetySnapshots.snapshots,
+    showToast,
+  ]);
+
+  const handleImportWorkspace = useCallback(
+    (data: WorkspaceImportData, options: WorkspaceImportOptions) => {
+      const parts: string[] = [];
+      if (options.includeSettings && data.userSettings) {
+        updateSettings(data.userSettings);
+        parts.push('preferences');
+      }
+      if (options.mode === 'replace') {
+        if (options.includePatches) {
+          setImportedPatches(data.importedPatches);
+          parts.push(`${data.importedPatches.length} patches`);
+        }
+        if (options.includePresets) {
+          blockPresets.replaceAllPresets(data.blockPresets);
+          parts.push(`${data.blockPresets.length} presets`);
+        }
+        if (options.includeNotes) {
+          setPatchDescriptions(data.patchDescriptions);
+          parts.push(`${Object.keys(data.patchDescriptions).length} notes`);
+        }
+        if (options.includeFavorites) {
+          setFavorites(new Set(data.favorites));
+          parts.push(`${data.favorites.length} favorites`);
+        }
+        if (options.includeSnapshots) {
+          safetySnapshots.replaceAllSnapshots(data.safetySnapshots);
+          parts.push(`${data.safetySnapshots.length} snapshots`);
+        }
+        showToast(`Replaced workspace: ${parts.join(', ') || 'nothing selected'}.`);
+      } else {
+        if (options.includePatches) {
+          const mergedLib = mergeWorkspacePatches(
+            importedPatches,
+            data.importedPatches,
+            options.patchConflictStrategy,
+            defaultSyx
+          );
+          setImportedPatches(mergedLib.next);
+          if (mergedLib.added > 0) parts.push(`+${mergedLib.added} patches`);
+          if (mergedLib.replaced > 0) parts.push(`${mergedLib.replaced} updated`);
+          if (mergedLib.identicalSkipped > 0) {
+            parts.push(`${mergedLib.identicalSkipped} identical skipped`);
+          }
+          if (mergedLib.skipped > 0) parts.push(`${mergedLib.skipped} conflicts skipped`);
+        }
+        if (options.includePresets) {
+          const presetRes = blockPresets.mergePresets(
+            data.blockPresets,
+            options.patchConflictStrategy === 'replace' ? 'replace' : 'skip'
+          );
+          if (presetRes.added > 0) parts.push(`+${presetRes.added} presets`);
+          if (presetRes.replaced > 0) parts.push(`${presetRes.replaced} presets updated`);
+          if (presetRes.identicalSkipped > 0) {
+            parts.push(`${presetRes.identicalSkipped} identical presets skipped`);
+          }
+        }
+        if (options.includeNotes) {
+          setPatchDescriptions((prev) => ({ ...prev, ...data.patchDescriptions }));
+          parts.push(`+${Object.keys(data.patchDescriptions).length} notes`);
+        }
+        if (options.includeFavorites) {
+          setFavorites((prev) => new Set([...prev, ...data.favorites]));
+          parts.push(`+${data.favorites.length} favorites`);
+        }
+        if (options.includeSnapshots) {
+          safetySnapshots.mergeSnapshots(data.safetySnapshots);
+          parts.push(`+${data.safetySnapshots.length} snapshots`);
+        }
+        showToast(`Merged workspace: ${parts.join(', ') || 'nothing selected'}.`);
+      }
+    },
+    [
+      updateSettings,
+      importedPatches,
+      blockPresets,
+      defaultSyx,
+      safetySnapshots,
+      showToast,
+      setImportedPatches,
+      setPatchDescriptions,
+      setFavorites,
+    ]
+  );
+
+  const executeLoadSnapshot = useCallback(
+    (snap: SafetySnapshotEntry) => {
+      clearBlockFrameTimers();
+      setAbComparingOriginal(false);
+      abEditedPatchRef.current = null;
+      const targetSlot = userPatchesRef.current.find((p) => p.userIndex === snap.userIndex);
+      const targetId = targetSlot?.id ?? `user-${snap.userIndex}`;
+      const restored = patchFromRawSyx(snap.rawSyx, targetId, snap.bankLabel, snap.userIndex);
+      restored.category = 'USER';
+      restored.presetIndex = undefined;
+      savedRawSyxRef.current = targetSlot?.rawSyx ? new Uint8Array(targetSlot.rawSyx) : null;
+      patchHistory.clearHistory();
+      activeSlotKeyRef.current = targetId;
+      activePatchRef.current = restored;
+      setSidebarBank('user');
+      setBottomSection('editor');
+      setPatchViewTab('edit');
+      setHardwareSlot({ label: snap.bankLabel, userIndex: snap.userIndex });
+      setActivePatch(restored);
+      setIsDirty(true);
+      if (midiState.connected) {
+        gr55Midi.auditionPatchOnUserSlot(snap.userIndex, snap.rawSyx);
+      }
+      showToast(
+        `Loaded snapshot "${snap.previousName}" into ${snap.bankLabel} — click WRITE to restore.`
+      );
+    },
+    [clearBlockFrameTimers, midiState.connected, patchHistory.clearHistory, showToast, userPatchesRef]
+  );
+
+  const handleDownloadSnapshotSyx = useCallback(
+    (snap: SafetySnapshotEntry) => {
+      const safeName = snap.previousName.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'snapshot';
+      downloadBytes(snap.rawSyx, `${snap.bankLabel}-${safeName}.syx`);
+      showToast(`Exported ${snap.bankLabel}-${safeName}.syx`);
+    },
+    [showToast]
+  );
+
+  const handleDownloadSnapshotG5l = useCallback(
+    (snap: SafetySnapshotEntry) => {
+      const p = patchFromRawSyx(snap.rawSyx, `snap-${snap.id}`, snap.bankLabel, snap.userIndex);
+      bulkTransfer.exportLocalPatchesToG5l([p]);
+    },
+    [bulkTransfer]
+  );
+
+  const handleExportAllSnapshotsG5l = useCallback(() => {
+    const list = buildSnapshotExportPatches(safetySnapshots.snapshots);
+    bulkTransfer.exportLocalPatchesToG5l(list);
+  }, [safetySnapshots.snapshots, bulkTransfer]);
+
+  const handleExportLiveUserSyx = useCallback(
+    (userIndex: number) => {
+      void (async () => {
+        showToast(`Reading U${String(Math.floor(userIndex / 3) + 1).padStart(2, '0')}-${(userIndex % 3) + 1}…`);
+        const syx = await bulkTransfer.inspectUserSlot(userIndex);
+        if (!syx) {
+          showToast('Could not read User slot from GR-55.');
+          return;
+        }
+        handleSlotInspected(userIndex, syx);
+        const p = patchFromRawSyx(
+          syx,
+          `export-${userIndex}`,
+          `U${String(Math.floor(userIndex / 3) + 1).padStart(2, '0')}-${(userIndex % 3) + 1}`,
+          userIndex
+        );
+        const safeName = p.name.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'patch';
+        downloadBytes(syx, `${safeName}.syx`);
+        showToast(`Exported ${safeName}.syx`);
+      })();
+    },
+    [bulkTransfer, handleSlotInspected, showToast]
+  );
+
+  const handleParsePatchFileForRestore = useCallback(
+    async (file: File): Promise<{ fileName: string; patches: GR55Patch[] } | null> => {
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const parsed = parsePatchFile(buf, defaultSyx, file.name);
+        return { fileName: parsed.fileName, patches: parsed.patches };
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to parse file.');
+        return null;
+      }
+    },
+    [defaultSyx, showToast]
+  );
+
+  const handleToggleMidiMonitor = useCallback(() => setMidiMonitorOpen((v) => !v), []);
+  const handleOpenAbout = useCallback(() => setAboutModalOpen(true), []);
+  const handleOpenWriteModal = useCallback(() => setWriteModalOpen(true), []);
+
+  const handleImportBlockFromPatch = useCallback(
+    (
+      sourcePatch: GR55Patch,
+      sourceBlock: PresettableBlockId,
+      targetBlock: PresettableBlockId
+    ) => {
+      const applyFromSyx = (sourceSyx: Uint8Array) => {
+        const destSyx = activePatchRef.current.rawSyx ?? defaultSyx;
+        const res = cherryPickBlock(sourceSyx, destSyx, sourceBlock, targetBlock);
+        const label =
+          sourceBlock === targetBlock
+            ? targetBlock.toUpperCase()
+            : `${sourceBlock.toUpperCase()} → ${targetBlock.toUpperCase()}`;
+        applyRawPatchFrames(
+          res.nextRawSyx,
+          res.frames,
+          `Imported ${label} from "${sourcePatch.name}".`
+        );
+      };
+
+      if (sourcePatch.rawSyx && sourcePatch.rawSyx.length >= 1333) {
+        applyFromSyx(sourcePatch.rawSyx);
+        return;
+      }
+
+      if (typeof sourcePatch.userIndex === 'number' && midiState.connected) {
+        const uIdx = sourcePatch.userIndex;
+        showToast(`Reading ${sourcePatch.bankLabel} from GR-55…`);
+        void bulkTransfer.inspectUserSlot(uIdx).then((fetched) => {
+          if (!fetched) {
+            showToast(`Could not read ${sourcePatch.bankLabel} from GR-55.`);
+            return;
+          }
+          handleSlotInspected(uIdx, fetched);
+          applyFromSyx(fetched);
+        });
+        return;
+      }
+
+      applyFromSyx(exportPatchToSyx(sourcePatch, defaultSyx));
+    },
+    [defaultSyx, applyRawPatchFrames, midiState.connected, bulkTransfer, handleSlotInspected, showToast]
+  );
+
+  const handleImportBlockFromCommunity = useCallback(
+    (
+      entry: CommunityPatchEntry,
+      sourceBlock: PresettableBlockId,
+      targetBlock: PresettableBlockId
+    ) => {
+      handleImportBlockFromPatch(
+        materializeCommunityPatch(entry, defaultSyx),
+        sourceBlock,
+        targetBlock
+      );
+    },
+    [handleImportBlockFromPatch, defaultSyx]
+  );
+
   useEffect(() => {
     gr55Midi.setCallbacks({
       onStatusChange: setMidiState,
@@ -476,6 +761,11 @@ export default function App() {
           setHardwareSlot({ label, userIndex: slot.index });
           const target = userPatchesRef.current.find((p) => p.userIndex === slot.index);
           if (target && target.id !== activeSlotKeyRef.current) {
+            if (isDirtyRef.current) {
+              setPendingExternalPatch(target);
+              return;
+            }
+            clearBlockFrameTimers();
             activeSlotKeyRef.current = target.id;
             savedRawSyxRef.current = null;
             patchHistory.clearHistory();
@@ -496,6 +786,11 @@ export default function App() {
             setHardwareSlot({ label: target.bankLabel });
           }
           if (target && target.id !== activeSlotKeyRef.current) {
+            if (isDirtyRef.current) {
+              setPendingExternalPatch(target);
+              return;
+            }
+            clearBlockFrameTimers();
             activeSlotKeyRef.current = target.id;
             savedRawSyxRef.current = null;
             patchHistory.clearHistory();
@@ -585,28 +880,45 @@ export default function App() {
       },
     });
 
-    fetch('/default.syx')
-      .then((r) => r.arrayBuffer())
+    const base = import.meta.env?.BASE_URL ?? '/';
+    fetch(`${base}default.syx`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.arrayBuffer();
+      })
       .then((buf) => {
         const arr = new Uint8Array(buf);
+        if (arr.length !== 1333 || arr[0] !== 0xf0) {
+          throw new Error(`Invalid default.syx (${arr.length} bytes)`);
+        }
         setDefaultSyx(arr);
         gr55Midi.setTemplateSyx(arr);
         if (!savedRawSyxRef.current && !isDirtyRef.current && !activePatchRef.current.rawSyx) {
           savedRawSyxRef.current = new Uint8Array(arr);
         }
       })
-      .catch(() => {
-        /* fallback empty template */
+      .catch((err) => {
+        showToast(
+          `Warning: default.syx failed to load (${err instanceof Error ? err.message : 'error'}).`
+        );
       });
-  }, [showToast, leadPatches, rhythmPatches, otherPatches]);
+  }, [clearBlockFrameTimers, showToast, leadPatches, rhythmPatches, otherPatches]);
 
-  // Optional 5-second Auto Sync polling (silent; paused only for 1.5s during active UI edits)
+  // Optional Auto Sync polling (silent; paused during edits, writes, bulk transfers, and A/B)
   useEffect(() => {
     if (!autoSync || !midiState.connected) return;
     let followUpTimer: number | null = null;
     const id = window.setInterval(() => {
       const idle = Date.now() - lastEditRef.current.time > 1500;
-      if (idle && !midiState.syncing && !midiState.scanningNames) {
+      const busy =
+        midiState.syncing ||
+        midiState.writing ||
+        midiState.scanningNames ||
+        bulkTransfer.transfer.mode !== 'idle' ||
+        bulkTransfer.detailScan !== null ||
+        abComparingOriginal ||
+        Boolean(pendingExternalPatch);
+      if (idle && !busy) {
         if (!isImportedActiveRef.current) {
           gr55Midi.requestCurrentPatchSlot();
         }
@@ -616,15 +928,30 @@ export default function App() {
           }
         }, 120);
       }
-    }, 5000);
+    }, settings.autoSyncIntervalSec * 1000);
     return () => {
       window.clearInterval(id);
       if (followUpTimer !== null) window.clearTimeout(followUpTimer);
     };
-  }, [autoSync, midiState.connected, midiState.syncing, midiState.scanningNames]);
+  }, [
+    autoSync,
+    midiState.connected,
+    midiState.syncing,
+    midiState.writing,
+    midiState.scanningNames,
+    bulkTransfer.transfer.mode,
+    bulkTransfer.detailScan,
+    abComparingOriginal,
+    pendingExternalPatch,
+    settings.autoSyncIntervalSec,
+  ]);
 
   const updateActivePatch = useCallback(
     (updater: (prev: GR55Patch) => GR55Patch, midiMsg?: MidiFrame | MidiFrame[]) => {
+      if (abComparingOriginal) {
+        setAbComparingOriginal(false);
+        abEditedPatchRef.current = null;
+      }
       const frames: MidiFrame[] = !midiMsg
         ? []
         : Array.isArray(midiMsg[0])
@@ -666,10 +993,27 @@ export default function App() {
         }
       }
     },
-    [midiState.connected, defaultSyx, patchHistory.pushSnapshot]
+    [abComparingOriginal, midiState.connected, defaultSyx, patchHistory.pushSnapshot]
   );
 
+  const handleToggleCtl = useCallback(() => {
+    const next = activePatchRef.current.pedals.ctlStatus === 1 ? 0 : 1;
+    updateActivePatch(
+      (p) => ({ ...p, pedals: { ...p.pedals, ctlStatus: next } }),
+      [0x00, 0x11, [next]]
+    );
+  }, [updateActivePatch]);
+
+  const handleToggleExpSw = useCallback(() => {
+    const next = activePatchRef.current.pedals.expSwStatus === 1 ? 0 : 1;
+    updateActivePatch(
+      (p) => ({ ...p, pedals: { ...p.pedals, expSwStatus: next } }),
+      [0x00, 0x4d, [next]]
+    );
+  }, [updateActivePatch]);
+
   const handleUndo = useCallback(() => {
+    const prevSyx = activePatchRef.current.rawSyx;
     const res = patchHistory.popUndo(activePatchRef.current);
     if (!res) return;
     activePatchRef.current = res.patch;
@@ -680,11 +1024,20 @@ export default function App() {
         : res.remaining > 0
     );
     if (midiState.connected && res.patch.rawSyx) {
-      gr55Midi.sendRawSyx(res.patch.rawSyx);
+      const frames = extractChangedBlockFrames(prevSyx, res.patch.rawSyx);
+      if (frames.length === 0) return;
+      if (frames.length <= 4) {
+        for (const [lsb, off, bytes] of frames) {
+          gr55Midi.sendMultiByteParameter(lsb, off, bytes);
+        }
+      } else {
+        gr55Midi.sendRawSyxPaced(res.patch.rawSyx, 12);
+      }
     }
   }, [midiState.connected, patchHistory.popUndo]);
 
   const handleRedo = useCallback(() => {
+    const prevSyx = activePatchRef.current.rawSyx;
     const next = patchHistory.popRedo(activePatchRef.current);
     if (!next) return;
     activePatchRef.current = next;
@@ -693,7 +1046,15 @@ export default function App() {
       savedRawSyxRef.current ? !arePatchBytesEqual(next.rawSyx, savedRawSyxRef.current) : true
     );
     if (midiState.connected && next.rawSyx) {
-      gr55Midi.sendRawSyx(next.rawSyx);
+      const frames = extractChangedBlockFrames(prevSyx, next.rawSyx);
+      if (frames.length === 0) return;
+      if (frames.length <= 4) {
+        for (const [lsb, off, bytes] of frames) {
+          gr55Midi.sendMultiByteParameter(lsb, off, bytes);
+        }
+      } else {
+        gr55Midi.sendRawSyxPaced(next.rawSyx, 12);
+      }
     }
   }, [midiState.connected, patchHistory.popRedo]);
 
@@ -707,17 +1068,22 @@ export default function App() {
     [activePatch, defaultSyx, showToast]
   );
 
-  const handlePastePatch = useCallback(
-    (target?: GR55Patch) => {
+  const executePastePatch = useCallback(
+    (dest: GR55Patch) => {
       if (!copiedPatch) return;
-      const dest = target ?? activePatch;
+      clearBlockFrameTimers();
       const pastedRaw = new Uint8Array(copiedPatch.rawSyx);
       const pasted = patchFromRawSyx(pastedRaw, dest.id, dest.bankLabel, dest.userIndex);
       pasted.presetIndex = dest.presetIndex;
       pasted.category = dest.category;
 
+      if (dest.id !== activeSlotKeyRef.current) {
+        savedRawSyxRef.current = dest.rawSyx ? new Uint8Array(dest.rawSyx) : null;
+        patchHistory.clearHistory();
+      } else {
+        patchHistory.pushSnapshot(activePatchRef.current);
+      }
       activeSlotKeyRef.current = dest.id;
-      patchHistory.pushSnapshot(activePatchRef.current);
       activePatchRef.current = pasted;
       setActivePatch(pasted);
       setIsDirty(true);
@@ -726,7 +1092,20 @@ export default function App() {
       }
       showToast(`Pasted "${copiedPatch.name}" into ${dest.bankLabel} — click WRITE to save.`);
     },
-    [copiedPatch, activePatch, midiState.connected, showToast, patchHistory.pushSnapshot]
+    [clearBlockFrameTimers, copiedPatch, midiState.connected, showToast, patchHistory.pushSnapshot, patchHistory.clearHistory]
+  );
+
+  const handlePastePatch = useCallback(
+    (target?: GR55Patch) => {
+      if (!copiedPatch) return;
+      const dest = target ?? activePatch;
+      if (isDirtyRef.current && dest.id !== activePatchRef.current.id) {
+        setPendingPasteTarget(dest);
+        return;
+      }
+      executePastePatch(dest);
+    },
+    [copiedPatch, activePatch, executePastePatch]
   );
 
   const activeBankList =
@@ -746,6 +1125,7 @@ export default function App() {
   );
 
   const executeSelectPatch = (patch: GR55Patch) => {
+    clearBlockFrameTimers();
     setAbComparingOriginal(false);
     abEditedPatchRef.current = null;
     activeSlotKeyRef.current = patch.id;
@@ -829,69 +1209,6 @@ export default function App() {
     onPaste: () => handlePastePatch(activePatchRef.current),
   });
 
-  const handleConnectMidiPort = async (inputId?: string, outputId?: string) => {
-    const res = await gr55Midi.connect(inputId, outputId);
-    showToast(
-      res.connected
-        ? `Connected to ${res.outputName} — syncing patch & names…`
-        : res.error || 'No GR-55 USB-MIDI port detected.'
-    );
-  };
-
-  const handleOpenMidiPorts = async () => {
-    await gr55Midi.listAvailablePorts();
-    setMidiPortModalOpen(true);
-  };
-
-  const handleToggleMidi = async () => {
-    if (midiState.connected) {
-      setAutoSync(false);
-      setHardwareSlot(null);
-      gr55Midi.disconnect();
-      showToast('MIDI disconnected.');
-    } else {
-      const ports = await gr55Midi.listAvailablePorts();
-      if (ports.error) {
-        showToast(ports.error);
-        return;
-      }
-      if (ports.outputs.length > 1) {
-        setMidiPortModalOpen(true);
-      } else {
-        await handleConnectMidiPort(ports.inputs[0]?.id, ports.outputs[0]?.id);
-      }
-    }
-  };
-
-  const applyImportBatch = useCallback(
-    (fileName: string, patches: GR55Patch[], strategy: ImportConflictStrategy) => {
-      const res = mergeImportedBatch(importedPatches, patches, strategy, defaultSyx);
-      setImportedPatches(res.next);
-      setSidebarBank('imported');
-      const parts: string[] = [];
-      if (res.added > 0) parts.push(`${res.added} added`);
-      if (res.replaced > 0) parts.push(`${res.replaced} replaced`);
-      if (res.skipped > 0) parts.push(`${res.skipped} skipped`);
-      showToast(`Imported ${fileName}: ${parts.join(', ') || 'no changes'}.`);
-    },
-    [importedPatches, defaultSyx, showToast]
-  );
-
-  const handleImportFile = async (file: File) => {
-    try {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const parsed = parsePatchFile(buf, defaultSyx, file.name);
-      const duplicateNames = findImportNameConflicts(importedPatches, parsed.patches);
-      if (duplicateNames.length === 0) {
-        applyImportBatch(file.name, parsed.patches, 'keep_both');
-      } else {
-        setPendingImport({ fileName: file.name, patches: parsed.patches, duplicateNames });
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to parse file.');
-    }
-  };
-
   const handleConfirmSaveToManager = useCallback(
     (targetPatch: GR55Patch, name: string, mode: 'update' | 'new', targetId?: string) => {
       const syx = exportPatchToSyx(targetPatch, defaultSyx);
@@ -924,37 +1241,6 @@ export default function App() {
     [importedPatches, defaultSyx, activePatch.id, showToast]
   );
 
-  const ensureCommunityLoaded = useCallback(() => {
-    if (communityEntries.length > 0 || communityLoading || communityRequestedRef.current) return;
-    communityRequestedRef.current = true;
-    setCommunityLoading(true);
-    setCommunityError(null);
-    fetchCommunityLibrary(defaultSyx)
-      .then((data) => {
-        setCommunityCategories(data.categories);
-        setCommunityEntries(data.entries);
-      })
-      .catch((err) => {
-        communityRequestedRef.current = false;
-        setCommunityError(err instanceof Error ? err.message : 'Failed to load Community library.');
-      })
-      .finally(() => setCommunityLoading(false));
-  }, [communityEntries.length, communityLoading, defaultSyx]);
-
-  const handlePromoteCommunitySelected = useCallback(
-    (entries: CommunityPatchEntry[]) => {
-      if (entries.length === 0) return;
-      const patches = entries.map((e) => materializeCommunityPatch(e, defaultSyx));
-      const duplicateNames = findImportNameConflicts(importedPatches, patches);
-      if (duplicateNames.length === 0) {
-        applyImportBatch('Community', patches, 'keep_both');
-      } else {
-        setPendingImport({ fileName: 'Community', patches, duplicateNames });
-      }
-    },
-    [defaultSyx, importedPatches, applyImportBatch]
-  );
-
   const handleRequestSaveToManager = useCallback(
     (patch: GR55Patch) => {
       const isSameG5l = importedPatches.some((p) => p.id === patch.id);
@@ -980,6 +1266,7 @@ export default function App() {
     newName: string,
     verifyAfterWrite = false
   ) => {
+    if (writingPatchRef.current) return;
     setAbComparingOriginal(false);
     abEditedPatchRef.current = null;
     const targetSlot = userPatches.find((p) => p.userIndex === targetUserIndex);
@@ -995,65 +1282,111 @@ export default function App() {
     };
     const syx = exportPatchToSyx(updatedPatch, defaultSyx);
 
-    if (midiState.connected) {
-      if (verifyAfterWrite) {
-        showToast(`Writing & verifying "${newName}" at ${updatedPatch.bankLabel}…`);
-        void (async () => {
-          await gr55Midi.writePatchToUserSlotAsync(syx, targetUserIndex);
-          const readBack = await gr55Midi.readUserPatchFull(targetUserIndex);
-          gr55Midi.selectUserPatch(targetUserIndex);
-          if (readBack && arePatchBytesEqual(readBack, syx)) {
-            showToast(`Verified ${updatedPatch.bankLabel} in GR-55 Flash ✔`);
-          } else {
+    const finalizeLocalSave = (switchPending: boolean) => {
+      setUserPatches((prev) =>
+        prev.map((p) =>
+          p.userIndex === targetUserIndex
+            ? { ...updatedPatch, id: p.id, rawSyx: new Uint8Array(syx) }
+            : p
+        )
+      );
+      activeSlotKeyRef.current = targetId;
+      savedRawSyxRef.current = new Uint8Array(syx);
+      patchHistory.clearHistory();
+      const writtenPatch = { ...updatedPatch, rawSyx: syx };
+      activePatchRef.current = writtenPatch;
+      setHardwareSlot({ label: updatedPatch.bankLabel, userIndex: targetUserIndex });
+      setSidebarBank('user');
+      setActivePatch(writtenPatch);
+      setIsDirty(false);
+      setWriteModalOpen(false);
+      if (switchPending && pendingSnapshot) {
+        const snap = pendingSnapshot;
+        setPendingSnapshot(null);
+        executeLoadSnapshot(snap);
+      } else if (switchPending && pendingPatch) {
+        const next = pendingPatch;
+        setPendingPatch(null);
+        executeSelectPatch(next);
+      }
+    };
+
+    if (!midiState.connected) {
+      finalizeLocalSave(true);
+      showToast(`Saved "${newName}" locally to ${updatedPatch.bankLabel} (offline).`);
+      return;
+    }
+
+    writingPatchRef.current = true;
+    setWriteModalOpen(false);
+    showToast(
+      verifyAfterWrite
+        ? `Writing & verifying "${newName}" at ${updatedPatch.bankLabel}…`
+        : `Writing "${newName}" to GR-55 ${updatedPatch.bankLabel}…`
+    );
+
+    void (async () => {
+      try {
+        await safetySnapshots.captureSlotSnapshot({
+          userIndex: targetUserIndex,
+          cachedPatch: targetSlot,
+          overwrittenBy: newName,
+          reason: 'write',
+          connected: true,
+        });
+        const res = await gr55Midi.writePatchToUserSlotAsync(syx, targetUserIndex, {
+          reselect: !verifyAfterWrite && !pendingPatch && !pendingSnapshot,
+        });
+        if (!res.ok) {
+          showToast(`Write failed for ${updatedPatch.bankLabel}: ${res.error ?? 'MIDI error'}`);
+          return;
+        }
+        if (verifyAfterWrite) {
+          let readBack = await gr55Midi.readUserPatchFull(targetUserIndex, true);
+          if (!readBack) {
+            await new Promise((r) => window.setTimeout(r, 450));
+            readBack = await gr55Midi.readUserPatchFull(targetUserIndex, true);
+          }
+          if (!readBack || !arePatchBytesEqual(readBack, syx)) {
             showToast(
               `Warning: Flash read-back mismatch on ${updatedPatch.bankLabel} — check MIDI connection.`
             );
+            return;
           }
-        })();
-      } else {
-        gr55Midi.writePatchToUserSlot(syx, targetUserIndex);
-        showToast(`Wrote "${newName}" to GR-55 ${updatedPatch.bankLabel}!`);
+          finalizeLocalSave(true);
+          if (!pendingPatch && !pendingSnapshot) gr55Midi.selectUserPatch(targetUserIndex, true);
+          showToast(`Verified ${updatedPatch.bankLabel} in GR-55 Flash ✔`);
+        } else {
+          finalizeLocalSave(true);
+          showToast(`Wrote "${newName}" to GR-55 ${updatedPatch.bankLabel}!`);
+        }
+      } finally {
+        writingPatchRef.current = false;
       }
-    } else {
-      showToast(`Saved "${newName}" locally to ${updatedPatch.bankLabel} (offline).`);
-    }
-
-    setUserPatches((prev) =>
-      prev.map((p) =>
-        p.userIndex === targetUserIndex
-          ? { ...updatedPatch, id: p.id, rawSyx: new Uint8Array(syx) }
-          : p
-      )
-    );
-    activeSlotKeyRef.current = targetId;
-    savedRawSyxRef.current = new Uint8Array(syx);
-    patchHistory.clearHistory();
-    const writtenPatch = { ...updatedPatch, rawSyx: syx };
-    activePatchRef.current = writtenPatch;
-    setHardwareSlot({ label: updatedPatch.bankLabel, userIndex: targetUserIndex });
-    setSidebarBank('user');
-    setActivePatch(writtenPatch);
-    setIsDirty(false);
-    setWriteModalOpen(false);
-
-    if (pendingPatch) {
-      const next = pendingPatch;
-      setPendingPatch(null);
-      executeSelectPatch(next);
-    }
+    })();
   };
 
-  const handleInitPatch = () => {
-    if (!window.confirm('Initialize current patch buffer to factory default?')) return;
-    const init = createDefaultPatch(activePatch.id, activePatch.bankLabel, 'Init Patch', {
-      userIndex: activePatch.userIndex,
+  const executeInitPatch = () => {
+    const curr = activePatchRef.current;
+    patchHistory.pushSnapshot(curr);
+    const init = createDefaultPatch(curr.id, curr.bankLabel, 'Init Patch', {
+      userIndex: curr.userIndex,
+      presetIndex: curr.presetIndex,
+      category: curr.category,
     });
+    const initSyx = exportPatchToSyx(init, defaultSyx);
+    init.rawSyx = initSyx;
+    activePatchRef.current = init;
     setActivePatch(init);
     setIsDirty(true);
     if (midiState.connected) {
-      gr55Midi.sendRawSyx(exportPatchToSyx(init, defaultSyx));
+      gr55Midi.sendRawSyx(initSyx);
     }
     showToast('Initialized patch buffer.');
+  };
+
+  const handleInitPatch = () => {
+    setInitConfirmOpen(true);
   };
 
   const handleRevertPatch = () => {
@@ -1152,6 +1485,8 @@ export default function App() {
           });
           updateActivePatch((p) => ({ ...p, name }), [0x00, 0x01, bytes]);
         }}
+        onOpenSettings={() => setSettingsModalOpen(true)}
+        onOpenAbout={() => setAboutModalOpen(true)}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -1166,6 +1501,7 @@ export default function App() {
           activePatchId={activePatch.id}
           isDirty={isDirty}
           copiedPatchName={copiedPatch?.name ?? null}
+          singleClickLoad={settings.sidebarClickMode === 'single'}
           onSelectPatch={handleSelectPatch}
           onOpenInEditor={(patch) => {
             handleSelectPatch(patch);
@@ -1174,10 +1510,11 @@ export default function App() {
           }}
           onCopyPatch={handleCopyPatch}
           onPastePatch={handlePastePatch}
+          onImportBlockFromPatch={handleImportBlockFromPatch}
           onSaveToManager={handleRequestSaveToManager}
+          onExportG5l={(patch) => bulkTransfer.exportLocalPatchesToG5l([patch])}
           onExportPatch={handleExportPatch}
-          onImportFile={handleImportFile}
-          onOpenWriteModal={() => setWriteModalOpen(true)}
+          onOpenWriteModal={handleOpenWriteModal}
         />
 
         <main className="flex-1 flex flex-col gap-3 p-3 min-w-0 min-h-0 overflow-hidden">
@@ -1255,13 +1592,17 @@ export default function App() {
               }}
               onCopyPatch={handleCopyPatch}
               onPastePatch={handlePastePatch}
+              onImportBlockFromPatch={handleImportBlockFromPatch}
+              onImportBlockFromCommunity={handleImportBlockFromCommunity}
               onOpenWriteForPatch={(patch) => {
                 handleSelectPatch(patch);
                 setWriteModalOpen(true);
               }}
               onSaveToManager={handleRequestSaveToManager}
               onExportPatch={handleExportPatch}
+              onExportLiveUserSyx={handleExportLiveUserSyx}
               onExportG5l={bulkTransfer.exportLocalPatchesToG5l}
+              onParsePatchFileForRestore={handleParsePatchFileForRestore}
               onRemoveImportedPatch={(patchId) => {
                 setImportedPatches((prev) =>
                   renumberImportedPatches(prev.filter((p) => p.id !== patchId))
@@ -1493,7 +1834,12 @@ export default function App() {
                   <SignalChain
                     patch={activePatch}
                     selectedTab={selectedTab}
-                    onSelectTab={setSelectedTab}
+                    onSelectTab={(tab) => {
+                      setSelectedTab(tab);
+                      if (settings.moduleViewMode === 'modal') {
+                        setModuleModalOpen(true);
+                      }
+                    }}
                     onSetStructure={(structure) =>
                       updateActivePatch(
                         (p) => ({ ...p, structure }),
@@ -1540,12 +1886,35 @@ export default function App() {
                     }}
                   />
 
-                  <ParameterEditor
-                    patch={activePatch}
-                    selectedTab={selectedTab}
-                    onUpdatePatch={updateActivePatch}
-                    blockPresets={blockPresetController}
-                  />
+                  {moduleModalOpen ? (
+                    <div
+                      className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+                      onClick={() => setModuleModalOpen(false)}
+                    >
+                      <div
+                        className="w-full max-w-[1280px] h-[88vh] flex flex-col"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <ParameterEditor
+                          patch={activePatch}
+                          selectedTab={selectedTab}
+                          onUpdatePatch={updateActivePatch}
+                          blockPresets={blockPresetController}
+                          isExpanded
+                          onToggleExpand={() => setModuleModalOpen(false)}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <ParameterEditor
+                      patch={activePatch}
+                      selectedTab={selectedTab}
+                      onUpdatePatch={updateActivePatch}
+                      blockPresets={blockPresetController}
+                      isExpanded={false}
+                      onToggleExpand={() => setModuleModalOpen(true)}
+                    />
+                  )}
                 </>
               )}
             </>
@@ -1553,29 +1922,28 @@ export default function App() {
         </main>
       </div>
 
+      {settings.midiMonitorEnabled && midiMonitorOpen && (
+        <MidiMonitorDrawer
+          entries={midiMonitor.entries}
+          onClear={midiMonitor.clearLogs}
+          onClose={() => setMidiMonitorOpen(false)}
+        />
+      )}
+
       <BottomBar
         activeSection={bottomSection}
         onSelectSection={setBottomSection}
         midiState={midiState}
+        liveLog={midiMonitor.liveLog}
         detailScanProgress={bulkTransfer.detailScan}
-        patchLevel={activePatch.patchLevel}
         ctlOn={activePatch.pedals.ctlStatus === 1}
         expSwOn={activePatch.pedals.expSwStatus === 1}
-        onToggleCtl={() => {
-          const next = activePatchRef.current.pedals.ctlStatus === 1 ? 0 : 1;
-          updateActivePatch(
-            (p) => ({ ...p, pedals: { ...p.pedals, ctlStatus: next } }),
-            [0x00, 0x11, [next]]
-          );
-        }}
-        onToggleExpSw={() => {
-          const next = activePatchRef.current.pedals.expSwStatus === 1 ? 0 : 1;
-          updateActivePatch(
-            (p) => ({ ...p, pedals: { ...p.pedals, expSwStatus: next } }),
-            [0x00, 0x4d, [next]]
-          );
-        }}
-        onOpenAbout={() => setAboutModalOpen(true)}
+        midiMonitorEnabled={settings.midiMonitorEnabled}
+        midiMonitorOpen={midiMonitorOpen}
+        onToggleMidiMonitor={handleToggleMidiMonitor}
+        onToggleCtl={handleToggleCtl}
+        onToggleExpSw={handleToggleExpSw}
+        onOpenAbout={handleOpenAbout}
       />
 
       {/* WRITE Modal */}
@@ -1586,6 +1954,7 @@ export default function App() {
           connected={midiState.connected}
           savedRawSyx={savedRawSyxRef.current}
           defaultTargetIndex={hardwareSlot?.userIndex}
+          verifyDefault={settings.verifyFlashDefault}
           onConfirmWrite={handleConfirmWrite}
           onClose={() => setWriteModalOpen(false)}
         />
@@ -1638,12 +2007,7 @@ export default function App() {
           currentInputId={midiState.inputId}
           currentOutputId={midiState.outputId}
           onConnect={(inId, outId) => void handleConnectMidiPort(inId, outId)}
-          onDisconnect={() => {
-            setAutoSync(false);
-            setHardwareSlot(null);
-            gr55Midi.disconnect();
-            showToast('MIDI disconnected.');
-          }}
+          onDisconnect={handleDisconnectMidi}
           onClose={() => setMidiPortModalOpen(false)}
         />
       )}
@@ -1651,11 +2015,39 @@ export default function App() {
       {/* About / Help / Credits Modal */}
       {aboutModalOpen && <AboutModal onClose={() => setAboutModalOpen(false)} />}
 
-      {/* Unsaved Changes Confirmation Modal */}
-      {pendingPatch && !writeModalOpen && (
+      {/* Settings & Workspace Modal */}
+      {settingsModalOpen && (
+        <SettingsModal
+          settings={settings}
+          isDirty={isDirty}
+          existingImportedPatches={importedPatches}
+          defaultSyx={defaultSyx}
+          onUpdateSettings={updateSettings}
+          onResetSettings={resetSettings}
+          onOpenMidiPorts={() => void handleOpenMidiPorts()}
+          onExportWorkspace={handleExportWorkspace}
+          onImportWorkspace={handleImportWorkspace}
+          onNotify={showToast}
+          onClearUserCache={handleClearUserCache}
+          safetySnapshots={safetySnapshots.snapshots}
+          onLoadSnapshot={executeLoadSnapshot}
+          onRequestLoadSnapshotWhenDirty={(snap) => setPendingSnapshot(snap)}
+          onDownloadSnapshotG5l={handleDownloadSnapshotG5l}
+          onDownloadSnapshotSyx={handleDownloadSnapshotSyx}
+          onExportAllSnapshotsG5l={handleExportAllSnapshotsG5l}
+          onClearSnapshots={safetySnapshots.clearSnapshots}
+          onClose={() => setSettingsModalOpen(false)}
+        />
+      )}
+
+      {/* Unsaved Changes Confirmation Modal (Patch Switch OR Safety Snapshot Load) */}
+      {(pendingPatch || pendingSnapshot) && !writeModalOpen && (
         <div
           className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4"
-          onClick={() => setPendingPatch(null)}
+          onClick={() => {
+            setPendingPatch(null);
+            setPendingSnapshot(null);
+          }}
         >
           <div
             className="w-full max-w-sm bg-[#141821] border border-amber-500/40 rounded-2xl shadow-2xl p-5 space-y-4"
@@ -1666,27 +2058,45 @@ export default function App() {
               <h3 className="text-sm font-bold">Unsaved Changes</h3>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Patch <strong className="text-white">{activePatch.bankLabel} — {activePatch.name}</strong> has unsaved edits. What would you like to do before switching to <strong className="text-cyan-300">{pendingPatch.bankLabel}</strong>?
+              Patch <strong className="text-white">{activePatch.bankLabel} — {activePatch.name}</strong> has unsaved edits. What would you like to do before{' '}
+              {pendingSnapshot ? (
+                <>
+                  loading snapshot <strong className="text-cyan-300">{pendingSnapshot.bankLabel} — {pendingSnapshot.previousName}</strong>?
+                </>
+              ) : (
+                <>
+                  switching to <strong className="text-cyan-300">{pendingPatch?.bankLabel}</strong>?
+                </>
+              )}
             </p>
             <div className="flex flex-col gap-2">
               <button
                 onClick={() => setWriteModalOpen(true)}
                 className="w-full py-2 rounded-lg text-xs font-bold uppercase tracking-wider text-white bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 cursor-pointer"
               >
-                Write / Save First
+                Write / Save {activePatch.bankLabel} First
               </button>
               <button
                 onClick={() => {
-                  const next = pendingPatch;
-                  setPendingPatch(null);
-                  executeSelectPatch(next);
+                  if (pendingSnapshot) {
+                    const snap = pendingSnapshot;
+                    setPendingSnapshot(null);
+                    executeLoadSnapshot(snap);
+                  } else if (pendingPatch) {
+                    const next = pendingPatch;
+                    setPendingPatch(null);
+                    executeSelectPatch(next);
+                  }
                 }}
                 className="w-full py-2 rounded-lg text-xs font-bold uppercase tracking-wider text-red-300 bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 cursor-pointer"
               >
-                Discard & Switch
+                {pendingSnapshot ? 'Discard & Load Snapshot' : 'Discard & Switch'}
               </button>
               <button
-                onClick={() => setPendingPatch(null)}
+                onClick={() => {
+                  setPendingPatch(null);
+                  setPendingSnapshot(null);
+                }}
                 className="w-full py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
               >
                 Cancel
@@ -1694,6 +2104,58 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Init Patch Confirmation Modal */}
+      {initConfirmOpen && (
+        <ConfirmModal
+          title="Initialize Patch"
+          message="Initialize current patch buffer to factory default? You can still undo this action."
+          confirmLabel="Initialize"
+          tone="amber"
+          onConfirm={executeInitPatch}
+          onClose={() => setInitConfirmOpen(false)}
+        />
+      )}
+
+      {/* Paste Over Unsaved Changes Confirmation Modal */}
+      {pendingPasteTarget && (
+        <ConfirmModal
+          title="Discard Unsaved Edits?"
+          message={`You have unsaved edits on "${activePatch.name}". Paste "${copiedPatch?.name ?? 'copied patch'}" into ${pendingPasteTarget.bankLabel} and discard current edits?`}
+          confirmLabel="Discard & Paste"
+          tone="danger"
+          onConfirm={() => {
+            const target = pendingPasteTarget;
+            setPendingPasteTarget(null);
+            executePastePatch(target);
+          }}
+          onClose={() => setPendingPasteTarget(null)}
+        />
+      )}
+
+      {/* External Pedal Switch Confirmation Modal */}
+      {pendingExternalPatch && (
+        <ConfirmModal
+          title="GR-55 Switched Patch"
+          message={`The GR-55 pedal switched to ${pendingExternalPatch.bankLabel} — ${pendingExternalPatch.name}. Sync editor and discard unsaved edits on "${activePatch.name}", or keep editing on PC?`}
+          confirmLabel="Discard & Sync"
+          cancelLabel="Keep Editing"
+          tone="amber"
+          onConfirm={() => {
+            const target = pendingExternalPatch;
+            setPendingExternalPatch(null);
+            clearBlockFrameTimers();
+            activeSlotKeyRef.current = target.id;
+            savedRawSyxRef.current = null;
+            patchHistory.clearHistory();
+            activePatchRef.current = { ...target };
+            setActivePatch(activePatchRef.current);
+            setIsDirty(false);
+            if (midiState.connected) gr55Midi.requestCurrentPatch(false);
+          }}
+          onClose={() => setPendingExternalPatch(null)}
+        />
       )}
 
       {toast && (

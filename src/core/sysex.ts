@@ -109,6 +109,29 @@ export function buildPresetChangeMessage(presetGlobalIndex: number): Uint8Array 
 }
 
 /**
+ * Retarget a 1333-byte GR-55 .syx patch buffer to the temporary buffer (18 00)
+ * and recalculate all frame checksums.
+ */
+export function retargetSyxToTempBuffer(syxBuffer: Uint8Array): Uint8Array {
+  const out = new Uint8Array(syxBuffer);
+  let i = 0;
+  while (i < out.length) {
+    if (out[i] === 0xf0) {
+      let end = i + 1;
+      while (end < out.length && out[end] !== 0xf7) end++;
+      if (end < out.length && end - i >= 12) {
+        out[i + 7] = GR55_TEMP_BUFFER_MSB;
+        out[i + 8] = 0x00;
+      }
+      i = end + 1;
+    } else {
+      i++;
+    }
+  }
+  return fixPatchChecksums(out);
+}
+
+/**
  * Retarget a 1333-byte GR-55 .syx patch buffer from temporary buffer (18 00)
  * to a permanent User memory slot (20/21/22 <idx>) and recalculate all checksums.
  */

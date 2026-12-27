@@ -53,7 +53,7 @@ const ROUTE_COLORS: Record<LineRoute, string> = {
   MFX: '#f59e0b',
 };
 
-export const SignalChain: React.FC<SignalChainProps> = ({
+export const SignalChain: React.FC<SignalChainProps> = React.memo(({
   patch,
   selectedTab,
   onSelectTab,
@@ -518,4 +518,4 @@ export const SignalChain: React.FC<SignalChainProps> = ({
       </div>
     </section>
   );
-};
+});

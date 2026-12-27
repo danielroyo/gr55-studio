@@ -1,0 +1,61 @@
+<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e6f99"/>
+      <stop offset="55%" stop-color="#114b70"/>
+      <stop offset="100%" stop-color="#0a2f4a"/>
+    </linearGradient>
+    <linearGradient id="bevel" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a5dcf5"/>
+      <stop offset="50%" stop-color="#2e769e"/>
+      <stop offset="100%" stop-color="#0d3b59"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="8" y1="2" x2="48" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="9" y1="16" x2="55" y2="43" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="48%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="pole" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fdba74"/>
+      <stop offset="50%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)"/>
+  <path d="M17 2H47C55.284 2 62 8.716 62 17V22C43 29 22 31 2 26V17C2 8.716 8.716 2 17 2Z" fill="url(#sheen)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="url(#bevel)" stroke-width="1.5"/>
+
+  <g stroke="#bae6fd" stroke-opacity="0.28" stroke-width="1.25" stroke-linecap="round">
+    <line x1="14.5" y1="12" x2="14.5" y2="48"/>
+    <line x1="21.5" y1="12" x2="21.5" y2="48"/>
+    <line x1="28.5" y1="12" x2="28.5" y2="48"/>
+    <line x1="35.5" y1="12" x2="35.5" y2="48"/>
+    <line x1="42.5" y1="12" x2="42.5" y2="48"/>
+    <line x1="49.5" y1="12" x2="49.5" y2="48"/>
+  </g>
+
+  <circle cx="51.5" cy="12" r="2.2" fill="url(#pole)"/>
+
+  <g transform="translate(0, 0.8)">
+    <path d="M9 30.5 C14 30.5, 15.5 15.5, 21.5 15.5 C27.5 15.5, 28 42.5, 34 42.5 C40 42.5, 41 18.5, 46.5 18.5 C50.5 18.5, 51.5 30.5, 55 30.5"
+          stroke="#072236" stroke-opacity="0.24" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path d="M9 30.5 C14 30.5, 15.5 15.5, 21.5 15.5 C27.5 15.5, 28 42.5, 34 42.5 C40 42.5, 41 18.5, 46.5 18.5 C50.5 18.5, 51.5 30.5, 55 30.5"
+        stroke="url(#wave)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(0, -0.6)">
+    <path d="M10.5 30.5 C14.5 30.5, 16 16.4, 21.5 16.4 C27 16.4, 28.5 41.6, 34 41.6 C39.5 41.6, 41.5 19.4, 46.5 19.4 C50 19.4, 51.5 30.5, 53.8 30.5"
+          stroke="#ffffff" stroke-opacity="0.5" stroke-width="0.95" stroke-linecap="round"/>
+  </g>
+
+  <circle cx="14.5" cy="51.5" r="2.2" fill="url(#pole)"/>
+  <circle cx="21.5" cy="51.5" r="2.2" fill="url(#pole)"/>
+  <circle cx="28.5" cy="51.5" r="2.2" fill="url(#pole)"/>
+  <circle cx="35.5" cy="51.5" r="2.2" fill="url(#pole)"/>
+  <circle cx="42.5" cy="51.5" r="2.2" fill="url(#pole)"/>
+  <circle cx="49.5" cy="51.5" r="2.2" fill="url(#pole)"/>
+</svg>

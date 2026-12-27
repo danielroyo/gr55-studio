@@ -161,8 +161,10 @@ export interface ModelingState {
   nsThreshold: number; // 0..100
   nsRelease: number; // 0..100
   stringLevels: number[]; // 6 strings (0..100)
-  pitchShift: number; // -24..+24
-  pitchFine: number; // -50..+50
+  pitchShift: number; // -24..+24 (String 1 alias)
+  pitchFine: number; // -50..+50 (String 1 alias)
+  stringPitchShift: number[]; // 6 strings (-24..+24, zero-based center 0x18 = 24)
+  stringPitchFine: number[]; // 6 strings (-50..+50, zero-based center 0x32 = 50)
   twelveStrEnabled: boolean;
   twelveStrDirect: number; // 0..100
   twelveStrShift: number[]; // 6 strings (-24..+24)
@@ -346,6 +348,45 @@ export function arePatchBytesEqual(a?: Uint8Array | null, b?: Uint8Array | null)
   return true;
 }
 
+/**
+ * Extract minimal contiguous changed byte slices per SYX_BLOCK_BASES block
+ * for incremental MIDI transmission during Undo/Redo.
+ */
+export function extractChangedBlockFrames(
+  prevSyx: Uint8Array | undefined | null,
+  nextSyx: Uint8Array
+): MidiFrame[] {
+  const frames: MidiFrame[] = [];
+  for (const blk of SYX_BLOCK_BASES) {
+    if (!prevSyx || prevSyx.length < blk.dataStart + blk.length) {
+      frames.push([
+        blk.lsb,
+        blk.startOffset,
+        Array.from(nextSyx.subarray(blk.dataStart, blk.dataStart + blk.length)),
+      ]);
+      continue;
+    }
+    let firstDiff = -1;
+    let lastDiff = -1;
+    for (let i = 0; i < blk.length; i++) {
+      const idx = blk.dataStart + i;
+      if (idx >= nextSyx.length) break;
+      if (prevSyx[idx] !== nextSyx[idx]) {
+        if (firstDiff === -1) firstDiff = i;
+        lastDiff = i;
+      }
+    }
+    if (firstDiff !== -1) {
+      frames.push([
+        blk.lsb,
+        blk.startOffset + firstDiff,
+        Array.from(nextSyx.subarray(blk.dataStart + firstDiff, blk.dataStart + lastDiff + 1)),
+      ]);
+    }
+  }
+  return frames;
+}
+
 export function decodePatchName(buf: Uint8Array): string {
   let out = '';
   for (let i = 0; i < 16; i++) {
@@ -432,7 +473,11 @@ export function patchFromRawSyx(
       pitchShift: clamp(readSyxByte(raw, 0x20, 0x0a, 0x40) - 0x40, -24, 24),
       pitchFine: clamp(readSyxByte(raw, 0x20, 0x0b, 0x40) - 0x40, -50, 50),
       portamentoSw: clamp(readSyxByte(raw, 0x20, 0x0c, 0), 0, 2),
-      portamentoTime: clamp(readSyxByte(raw, 0x20, 0x0d, 0), 0, 100),
+      portamentoTime: clamp(
+        decodeNibblePair(readSyxByte(raw, 0x20, 0x0d, 1), readSyxByte(raw, 0x20, 0x0e, 9)),
+        0,
+        100
+      ),
       stringLevels: [0, 1, 2, 3, 4, 5].map((i) => midi127ToUi100(readSyxByte(raw, 0x20, 0x10 + i, 127))),
       route: byteToRoute(readSyxByte(raw, 0x20, 0x16, 2)),
       cutoff: clamp(readSyxByte(raw, 0x30, 0x01, 64), 0, 100),
@@ -451,7 +496,11 @@ export function patchFromRawSyx(
       pitchShift: clamp(readSyxByte(raw, 0x21, 0x0a, 0x40) - 0x40, -24, 24),
       pitchFine: clamp(readSyxByte(raw, 0x21, 0x0b, 0x40) - 0x40, -50, 50),
       portamentoSw: clamp(readSyxByte(raw, 0x21, 0x0c, 0), 0, 2),
-      portamentoTime: clamp(readSyxByte(raw, 0x21, 0x0d, 0), 0, 100),
+      portamentoTime: clamp(
+        decodeNibblePair(readSyxByte(raw, 0x21, 0x0d, 1), readSyxByte(raw, 0x21, 0x0e, 9)),
+        0,
+        100
+      ),
       stringLevels: [0, 1, 2, 3, 4, 5].map((i) => midi127ToUi100(readSyxByte(raw, 0x21, 0x10 + i, 127))),
       route: byteToRoute(readSyxByte(raw, 0x21, 0x16, 2)),
       cutoff: clamp(readSyxByte(raw, 0x31, 0x01, 58), 0, 100),
@@ -465,18 +514,24 @@ export function patchFromRawSyx(
       type: clamp(readSyxByte(raw, 0x10, modTypeOffset, 0), 0, Math.max(0, modList.length - 1)),
       level: clamp(readSyxByte(raw, 0x10, 0x09, 80), 0, 100),
       stringLevels: [0, 1, 2, 3, 4, 5].map((i) => clamp(readSyxByte(raw, 0x10, 0x0b + i, 100), 0, 100)),
-      pitchShift: clamp(readSyxByte(raw, 0x10, 0x11, 0x40) - 0x40, -24, 24),
-      pitchFine: clamp(readSyxByte(raw, 0x10, 0x12, 0x40) - 0x40, -50, 50),
+      pitchShift: clamp(readSyxByte(raw, 0x10, 0x11, 0x18) - 0x18, -24, 24),
+      pitchFine: clamp(readSyxByte(raw, 0x10, 0x12, 0x32) - 0x32, -50, 50),
+      stringPitchShift: [0, 1, 2, 3, 4, 5].map((i) =>
+        clamp(readSyxByte(raw, 0x10, 0x11 + i * 2, 0x18) - 0x18, -24, 24)
+      ),
+      stringPitchFine: [0, 1, 2, 3, 4, 5].map((i) =>
+        clamp(readSyxByte(raw, 0x10, 0x12 + i * 2, 0x32) - 0x32, -50, 50)
+      ),
       nsEnabled: readSyxByte(raw, 0x10, 0x2b, 0) === 1,
       nsThreshold: clamp(readSyxByte(raw, 0x10, 0x2c, 25), 0, 100),
       nsRelease: clamp(readSyxByte(raw, 0x10, 0x2d, 20), 0, 100),
       twelveStrEnabled: readSyxByte(raw, 0x10, 0x1d, 0) === 1,
       twelveStrDirect: clamp(readSyxByte(raw, 0x10, 0x1e, 100), 0, 100),
       twelveStrShift: [0, 1, 2, 3, 4, 5].map((i) =>
-        clamp(readSyxByte(raw, 0x10, 0x1f + i * 2, 0x40) - 0x40, -24, 24)
+        clamp(readSyxByte(raw, 0x10, 0x1f + i * 2, 0x18) - 0x18, -24, 24)
       ),
       twelveStrFine: [0, 1, 2, 3, 4, 5].map((i) =>
-        clamp(readSyxByte(raw, 0x10, 0x20 + i * 2, 0x40) - 0x40, -50, 50)
+        clamp(readSyxByte(raw, 0x10, 0x20 + i * 2, 0x32) - 0x32, -50, 50)
       ),
     },
     amp: {
@@ -689,6 +744,8 @@ export function createDefaultPatch(
       stringLevels: [100, 100, 100, 100, 100, 100],
       pitchShift: 0,
       pitchFine: 0,
+      stringPitchShift: [0, 0, 0, 0, 0, 0],
+      stringPitchFine: [0, 0, 0, 0, 0, 0],
       twelveStrEnabled: false,
       twelveStrDirect: 100,
       twelveStrShift: [0, 0, 12, 12, 12, 12],

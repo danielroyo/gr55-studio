@@ -24,8 +24,9 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
 
   const readB = (off: number, fb = 0) => readSyxByte(buf, 0x10, off, fb);
   const sendB = (off: number, val: number) => onUpdatePatch((p) => p, [0x10, off, [val]]);
-  const readSigned = (off: number) => readB(off, 64) - 64;
-  const sendSigned = (off: number, v: number) => sendB(off, Math.max(0, Math.min(127, v + 64)));
+  const readSignedCenter = (off: number, center: number) => readB(off, center) - center;
+  const sendSignedCenter = (off: number, v: number, center: number) =>
+    sendB(off, Math.max(0, Math.min(127, v + center)));
   const fmtSigned = (v: number) => (v > 0 ? `+${v}` : `${v}`);
 
   const renderToggle = (label: string, off: number, color = '#f97316') => {
@@ -52,10 +53,10 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
 
   // Category 0: Electric Guitar
   if (m.category === 0) {
-    // Types 0 (CLA-ST) & 1 (MOD-ST) = 5-way (10:2E); Type 6 (LIPS) = 6-way (10:30); others = 3-way (10:2F)
+    // Types 0 (CLA-ST) & 1 (MOD-ST) = 5-way (10:2F); Type 6 (LIPS) = 6-way (10:30); others = 3-way (10:2E)
     const is5Way = m.type === 0 || m.type === 1;
     const isLips = m.type === 6;
-    const puOff = isLips ? 0x30 : is5Way ? 0x2e : 0x2f;
+    const puOff = isLips ? 0x30 : is5Way ? 0x2f : 0x2e;
     const puOpts = isLips ? E_GTR_LIPS : is5Way ? E_GTR_5WAY : E_GTR_3WAY;
     const puVal = Math.min(puOpts.length - 1, readB(puOff, 0));
 
@@ -101,6 +102,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
   if (m.category === 1) {
     // Sitar (type 2)
     if (m.type === 2) {
+      const sitarTone = readSignedCenter(0x40, 50);
       return (
         <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center gap-5">
           <div className="flex flex-col gap-1">
@@ -112,7 +114,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
               onValueChange={(v) => sendB(0x39, Number(v))}
               className="bg-[#0d1016] border border-[#2d374a] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
             >
-              {['FRONT', 'FRONT+REAR', 'REAR'].map((lbl, i) => (
+              {['FRONT', 'R+F', 'REAR', 'PIEZO'].map((lbl, i) => (
                 <option key={lbl} value={i}>
                   {lbl}
                 </option>
@@ -125,6 +127,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
             { label: 'Color', off: 0x3c },
             { label: 'Decay', off: 0x3d },
             { label: 'Buzz', off: 0x3e },
+            { label: 'Atk Level', off: 0x3f },
           ].map((k) => (
             <RotaryKnob
               key={k.off}
@@ -135,72 +138,85 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
               onChange={(v) => sendB(k.off, v)}
             />
           ))}
+          <RotaryKnob
+            label="Tone"
+            value={Math.max(-50, Math.min(50, sitarTone))}
+            min={-50}
+            max={50}
+            defaultValue={0}
+            displayValue={fmtSigned(sitarTone)}
+            color="#f59e0b"
+            size={54}
+            onChange={(v) => sendSignedCenter(0x40, v, 50)}
+          />
         </div>
       );
     }
 
     // Banjo (type 3)
     if (m.type === 3) {
+      const banjoTone = readSignedCenter(0x43, 50);
       return (
         <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center gap-5">
           <RotaryKnob
-            label="Atk Level"
-            value={Math.min(100, readB(0x3f, 50))}
+            label="Attack"
+            value={Math.min(100, readB(0x41, 50))}
             color="#f97316"
             size={54}
-            onChange={(v) => sendB(0x3f, v)}
+            onChange={(v) => sendB(0x41, v)}
+          />
+          <RotaryKnob
+            label="Reso"
+            value={Math.min(100, readB(0x42, 50))}
+            color="#f97316"
+            size={54}
+            onChange={(v) => sendB(0x42, v)}
           />
           <RotaryKnob
             label="Tone"
-            value={Math.min(100, readB(0x40, 50))}
+            value={Math.max(-50, Math.min(50, banjoTone))}
+            min={-50}
+            max={50}
+            defaultValue={0}
+            displayValue={fmtSigned(banjoTone)}
             color="#f59e0b"
             size={54}
-            onChange={(v) => sendB(0x40, v)}
+            onChange={(v) => sendSignedCenter(0x43, v, 50)}
           />
         </div>
       );
     }
 
-    // Reso (type 4)
-    if (m.type === 4) {
+    // Resonator (type 4)
+    if (m.type >= 4) {
+      const resoTone = readSignedCenter(0x46, 50);
       return (
         <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center gap-5">
-          {[
-            { label: 'Attack', off: 0x41 },
-            { label: 'Reso', off: 0x42 },
-            { label: 'Tone', off: 0x43 },
-          ].map((k) => (
-            <RotaryKnob
-              key={k.off}
-              label={k.label}
-              value={Math.min(100, readB(k.off, 50))}
-              color="#f97316"
-              size={54}
-              onChange={(v) => sendB(k.off, v)}
-            />
-          ))}
-        </div>
-      );
-    }
-
-    // Jazz/Other (type >= 5)
-    if (m.type >= 5) {
-      return (
-        <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center gap-5">
-          {[
-            { label: 'Sustain', off: 0x44 },
-            { label: 'Reso', off: 0x45 },
-            { label: 'Tone', off: 0x46 },
-          ].map((k) => (
-            <RotaryKnob
-              key={k.off}
-              label={k.label}
-              value={Math.min(100, readB(k.off, 50))}
-              color="#f97316"
-              size={54}
-              onChange={(v) => sendB(k.off, v)}
-            />
-          ))}
+          <RotaryKnob
+            label="Sustain"
+            value={Math.min(100, readB(0x44, 50))}
+            color="#f97316"
+            size={54}
+            onChange={(v) => sendB(0x44, v)}
+          />
+          <RotaryKnob
+            label="Reso"
+            value={Math.min(100, readB(0x45, 50))}
+            color="#f97316"
+            size={54}
+            onChange={(v) => sendB(0x45, v)}
+          />
+          <RotaryKnob
+            label="Tone"
+            value={Math.max(-50, Math.min(50, resoTone))}
+            min={-50}
+            max={50}
+            defaultValue={0}
+            displayValue={fmtSigned(resoTone)}
+            color="#f59e0b"
+            size={54}
+            onChange={(v) => sendSignedCenter(0x46, v, 50)}
+          />
         </div>
       );
     }
@@ -268,8 +284,8 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
           { label: 'Tone', off: 0x4a },
         ]
       : [
-          { label: 'Rear Vol', off: 0x47 },
-          { label: 'Front Vol', off: 0x48 },
+          { label: 'Front Vol', off: 0x47 },
+          { label: 'Rear Vol', off: 0x48 },
           { label: 'Volume', off: 0x49 },
           { label: 'Tone', off: 0x4a },
         ];
@@ -394,12 +410,12 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
             );
           })()}
           {[
-            { label: 'Pitch A', off: 0x53, min: -12, max: 12 },
-            { label: 'A Fine', off: 0x54, min: -50, max: 50 },
-            { label: 'Pitch B', off: 0x55, min: -12, max: 12 },
-            { label: 'B Fine', off: 0x56, min: -50, max: 50 },
+            { label: 'Pitch A', off: 0x53, min: -12, max: 12, center: 12 },
+            { label: 'A Fine', off: 0x54, min: -50, max: 50, center: 50 },
+            { label: 'Pitch B', off: 0x55, min: -12, max: 12, center: 12 },
+            { label: 'B Fine', off: 0x56, min: -50, max: 50, center: 50 },
           ].map((k) => {
-            const v = readSigned(k.off);
+            const v = readSignedCenter(k.off, k.center);
             return (
               <RotaryKnob
                 key={k.off}
@@ -411,7 +427,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
                 displayValue={fmtSigned(v)}
                 color="#06b6d4"
                 size={54}
-                onChange={(nv) => sendSigned(k.off, nv)}
+                onChange={(nv) => sendSignedCenter(k.off, nv, k.center)}
               />
             );
           })}
@@ -452,7 +468,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
   }
 
   if (m.type === 1) {
-    // Wave Synth
+    // Wave Synth (FloorBoard soundSource_modeling.cpp: 10:5E Type, 10:5F Color)
     return (
       <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center gap-4">
         <div className="flex flex-col gap-1 min-w-[110px]">
@@ -471,28 +487,19 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
             ))}
           </StudioSelect>
         </div>
-        {[
-          { label: 'Color', off: 0x5f },
-          { label: 'Cutoff', off: 0x60 },
-          { label: 'Reso', off: 0x61 },
-          { label: 'Decay', off: 0x62 },
-          { label: 'Touch Sens', off: 0x63 },
-        ].map((k) => (
-          <RotaryKnob
-            key={k.off}
-            label={k.label}
-            value={Math.min(100, readB(k.off, 50))}
-            color="#8b5cf6"
-            size={54}
-            onChange={(v) => sendB(k.off, v)}
-          />
-        ))}
+        <RotaryKnob
+          label="Color"
+          value={Math.min(100, readB(0x5f, 50))}
+          color="#8b5cf6"
+          size={54}
+          onChange={(v) => sendB(0x5f, v)}
+        />
       </div>
     );
   }
 
   if (m.type === 2) {
-    // Filter Bass
+    // Filter Bass (10:60..64)
     return (
       <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center gap-5">
         {[
@@ -500,6 +507,7 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
           { label: 'Reso', off: 0x61 },
           { label: 'Decay', off: 0x62 },
           { label: 'Touch Sens', off: 0x63 },
+          { label: 'Color', off: 0x64 },
         ].map((k) => (
           <RotaryKnob
             key={k.off}
@@ -515,11 +523,10 @@ export const ModelingInstrumentPanel: React.FC<ModelingInstrumentPanelProps> = (
   }
 
   if (m.type === 3) {
-    // Crystal
+    // Crystal (10:65..6A)
     return (
       <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 flex flex-wrap items-center gap-4">
         {[
-          { label: 'Color', off: 0x64 },
           { label: 'Atk Len', off: 0x65 },
           { label: 'MOD Tune', off: 0x66 },
           { label: 'MOD Depth', off: 0x67 },

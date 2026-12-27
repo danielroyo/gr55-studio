@@ -21,7 +21,8 @@ export function useBulkTransfer(
   defaultSyx: Uint8Array,
   onNotify?: (msg: string) => void,
   onSlotRestored?: (userIndex: number, patch: GR55Patch, rawSyx: Uint8Array) => void,
-  onSlotInspected?: (userIndex: number, rawSyx: Uint8Array) => void
+  onSlotInspected?: (userIndex: number, rawSyx: Uint8Array) => void,
+  onBeforeRestoreSlot?: (userIndex: number, incomingName: string) => Promise<void>
 ) {
   const [g5lTemplate, setG5lTemplate] = useState<Uint8Array | null>(null);
   const [transfer, setTransfer] = useState<BulkTransferState>({
@@ -36,11 +37,19 @@ export function useBulkTransfer(
   const detailScanCancelRef = useRef(false);
 
   useEffect(() => {
-    fetch('/default.g5l')
-      .then((r) => r.arrayBuffer())
-      .then((buf) => setG5lTemplate(new Uint8Array(buf)))
+    const base = import.meta.env?.BASE_URL ?? '/';
+    fetch(`${base}default.g5l`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.arrayBuffer();
+      })
+      .then((buf) => {
+        const arr = new Uint8Array(buf);
+        if (arr.length < 1399) throw new Error(`Unexpected default.g5l size: ${arr.length}`);
+        setG5lTemplate(arr);
+      })
       .catch(() => {
-        /* template missing */
+        /* template missing or invalid */
       });
   }, []);
 
@@ -121,14 +130,28 @@ export function useBulkTransfer(
         const syx = usable[i].rawSyx
           ? new Uint8Array(usable[i].rawSyx!)
           : exportPatchToSyx(usable[i], defaultSyx);
-        await gr55Midi.writePatchToUserSlotAsync(syx, targetIdx);
+        if (onBeforeRestoreSlot) {
+          await onBeforeRestoreSlot(targetIdx, usable[i].name);
+        }
+        const res = await gr55Midi.writePatchToUserSlotAsync(syx, targetIdx);
+        if (!res.ok) {
+          setTransfer({
+            mode: 'idle',
+            current: 0,
+            total: 0,
+            label: '',
+            error: `Restore stopped at ${label}: ${res.error ?? 'Write failed.'}`,
+          });
+          onNotify?.(`Restore stopped at ${label}: ${res.error ?? 'Write failed.'}`);
+          return;
+        }
         onSlotRestored?.(targetIdx, usable[i], syx);
       }
 
       setTransfer({ mode: 'idle', current: 0, total: 0, label: '', error: null });
       onNotify?.(`Restored ${total} patch${total === 1 ? '' : 'es'} starting at ${formatUserSlot(start)}.`);
     },
-    [defaultSyx, onNotify, onSlotRestored]
+    [defaultSyx, onNotify, onSlotRestored, onBeforeRestoreSlot]
   );
 
   const inspectUserSlot = useCallback(async (userIndex: number): Promise<Uint8Array | null> => {

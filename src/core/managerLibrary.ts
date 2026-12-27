@@ -1,6 +1,6 @@
 import { exportPatchToSyx } from './g5lParser';
 import { renumberImportedPatches } from './patchMetadata';
-import { GR55Patch, patchFromRawSyx } from './patchModel';
+import { arePatchBytesEqual, GR55Patch, patchFromRawSyx } from './patchModel';
 import { fixPatchChecksums } from './sysex';
 
 export type ImportConflictStrategy = 'skip' | 'replace' | 'keep_both';
@@ -187,5 +187,125 @@ export function mergeImportedBatch(
     added,
     replaced,
     skipped,
+  };
+}
+
+export interface WorkspacePatchMergeAnalysis {
+  newCount: number;
+  identicalCount: number;
+  conflictCount: number;
+}
+
+export function analyzeWorkspacePatchMerge(
+  existing: GR55Patch[],
+  incoming: GR55Patch[],
+  defaultSyx: Uint8Array
+): WorkspacePatchMergeAnalysis {
+  const getRaw = (patch: GR55Patch) =>
+    patch.rawSyx && patch.rawSyx.length >= 1333
+      ? patch.rawSyx
+      : exportPatchToSyx(patch, defaultSyx);
+
+  const existingMap = new Map<string, Uint8Array>();
+  for (const p of existing) {
+    const key = normalizePatchName(p.name);
+    if (key && !existingMap.has(key)) {
+      existingMap.set(key, getRaw(p));
+    }
+  }
+
+  let newCount = 0;
+  let identicalCount = 0;
+  let conflictCount = 0;
+
+  for (const p of incoming) {
+    const key = normalizePatchName(p.name);
+    const inRaw = getRaw(p);
+    const existingRaw = existingMap.get(key);
+    if (!existingRaw) {
+      newCount++;
+      if (key) existingMap.set(key, inRaw);
+    } else if (arePatchBytesEqual(existingRaw, inRaw)) {
+      identicalCount++;
+    } else {
+      conflictCount++;
+    }
+  }
+
+  return { newCount, identicalCount, conflictCount };
+}
+
+export function mergeWorkspacePatches(
+  existing: GR55Patch[],
+  incoming: GR55Patch[],
+  strategy: ImportConflictStrategy,
+  defaultSyx: Uint8Array
+): {
+  next: GR55Patch[];
+  added: number;
+  replaced: number;
+  skipped: number;
+  identicalSkipped: number;
+} {
+  const working = existing.slice();
+  const toPrepend: GR55Patch[] = [];
+  const takenNames = working.map((p) => p.name);
+  let added = 0;
+  let replaced = 0;
+  let skipped = 0;
+  let identicalSkipped = 0;
+
+  const getRaw = (patch: GR55Patch) =>
+    patch.rawSyx && patch.rawSyx.length >= 1333
+      ? new Uint8Array(patch.rawSyx)
+      : exportPatchToSyx(patch, defaultSyx);
+
+  const makeUniqueId = (i: number) =>
+    `imp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+
+  incoming.forEach((p, i) => {
+    const key = normalizePatchName(p.name);
+    const inRaw = getRaw(p);
+    const existingIdx = working.findIndex((x) => normalizePatchName(x.name) === key);
+    const pendingIdx =
+      existingIdx >= 0 ? -1 : toPrepend.findIndex((x) => normalizePatchName(x.name) === key);
+
+    if (existingIdx >= 0 || pendingIdx >= 0) {
+      const matched = existingIdx >= 0 ? working[existingIdx] : toPrepend[pendingIdx];
+      if (arePatchBytesEqual(getRaw(matched), inRaw)) {
+        identicalSkipped++;
+        return;
+      }
+      if (strategy === 'skip') {
+        skipped++;
+        return;
+      }
+      if (strategy === 'replace') {
+        if (existingIdx >= 0) {
+          working[existingIdx] = buildManagerPatch(inRaw, working[existingIdx].id, p.name);
+        } else {
+          toPrepend[pendingIdx] = buildManagerPatch(inRaw, toPrepend[pendingIdx].id, p.name);
+        }
+        replaced++;
+        return;
+      }
+      const finalName = suggestUniquePatchName(p.name, takenNames);
+      takenNames.push(finalName);
+      toPrepend.push(buildManagerPatch(inRaw, makeUniqueId(i), finalName));
+      added++;
+      return;
+    }
+
+    takenNames.push(p.name);
+    toPrepend.push(buildManagerPatch(inRaw, makeUniqueId(i), p.name));
+    added++;
+  });
+
+  return {
+    next: renumberImportedPatches([...toPrepend.reverse(), ...working]),
+    added,
+    replaced,
+    skipped,
+    identicalSkipped,
   };
 }

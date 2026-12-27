@@ -2,12 +2,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
   Check,
   CheckSquare,
+  Download,
   ExternalLink,
-  FileOutput,
-  FolderInput,
-  HardDriveDownload,
   ListMusic,
   Play,
   RefreshCw,
@@ -15,10 +14,11 @@ import {
   Square,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { GR55Patch } from '../core/patchModel';
-import { SavedBlockPreset } from '../core/blockPresets';
+import { SavedBlockPreset, PresettableBlockId } from '../core/blockPresets';
 import { CommunityPatchEntry } from '../core/communityLibrary';
 import {
   compilePatchFilter,
@@ -37,9 +37,10 @@ import { CommunityLibraryPanel } from './CommunityLibraryPanel';
 import { PatchFilterBar } from './PatchFilterBar';
 import { PatchContextMenu } from './PatchContextMenu';
 import { PatchDnaCells } from './PatchDnaCells';
+import { ExportPatchButton } from './ExportPatchButton';
+import { ConfirmModal } from './ConfirmModal';
 
-type ManagerTab = 'user' | 'imported' | 'presets';
-type LibrarySubTab = 'mine' | 'community';
+type ManagerTab = 'mine' | 'community' | 'user' | 'presets';
 
 interface PatchManagerViewProps {
   userPatches: GR55Patch[];
@@ -72,10 +73,22 @@ interface PatchManagerViewProps {
   onRescanDetails: () => void;
   onCopyPatch: (patch: GR55Patch) => void;
   onPastePatch: (patch: GR55Patch) => void;
+  onImportBlockFromPatch?: (
+    patch: GR55Patch,
+    sourceBlock: PresettableBlockId,
+    targetBlock: PresettableBlockId
+  ) => void;
+  onImportBlockFromCommunity?: (
+    entry: CommunityPatchEntry,
+    sourceBlock: PresettableBlockId,
+    targetBlock: PresettableBlockId
+  ) => void;
   onOpenWriteForPatch: (patch: GR55Patch) => void;
   onSaveToManager: (patch: GR55Patch) => void;
   onExportPatch: (patch: GR55Patch) => void;
+  onExportLiveUserSyx: (userIndex: number) => void;
   onExportG5l: (patches: GR55Patch[]) => void;
+  onParsePatchFileForRestore: (file: File) => Promise<{ fileName: string; patches: GR55Patch[] } | null>;
   onRemoveImportedPatch: (patchId: string) => void;
   onRemoveSelectedImported: (patchIds: string[]) => void;
   onDeleteAllImported: () => void;
@@ -126,10 +139,14 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   onRescanDetails,
   onCopyPatch,
   onPastePatch,
+  onImportBlockFromPatch,
+  onImportBlockFromCommunity,
   onOpenWriteForPatch,
   onSaveToManager,
   onExportPatch,
+  onExportLiveUserSyx,
   onExportG5l,
+  onParsePatchFileForRestore,
   onRemoveImportedPatch,
   onRemoveSelectedImported,
   onDeleteAllImported,
@@ -146,8 +163,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   onImportBlockPresetsFile,
 }) => {
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState<ManagerTab>('user');
-  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('mine');
+  const [tab, setTab] = useState<ManagerTab>('mine');
   const [chips, setChips] = useState<FilterChip[]>([]);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>('slot');
@@ -155,18 +171,25 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   const [onlySelected, setOnlySelected] = useState(false);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [selectedImportedIds, setSelectedImportedIds] = useState<string[]>([]);
+  const [selectedCommunityIds, setSelectedCommunityIds] = useState<string[]>([]);
   const [selectedPresetIds, setSelectedPresetIds] = useState<string[]>([]);
   const [restoreStart, setRestoreStart] = useState(0);
   const [inspectingIdx, setInspectingIdx] = useState<number | null>(null);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [confirmDeleteSelG5l, setConfirmDeleteSelG5l] = useState(false);
   const [confirmDeleteRowId, setConfirmDeleteRowId] = useState<string | null>(null);
+  const [pendingUserImportRestore, setPendingUserImportRestore] = useState<{
+    fileName: string;
+    patches: GR55Patch[];
+    destSlot: number;
+  } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; patch: GR55Patch } | null>(
     null
   );
 
   const lastCheckedIdxRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const userRestoreFileRef = useRef<HTMLInputElement>(null);
   const presetImportRef = useRef<HTMLInputElement>(null);
 
   const list = tab === 'user' ? userPatches : importedPatches;
@@ -175,6 +198,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedUserSet = useMemo(() => new Set(selectedUserIds), [selectedUserIds]);
   const selectedImportedSet = useMemo(() => new Set(selectedImportedIds), [selectedImportedIds]);
+  const selectedCommunitySet = useMemo(() => new Set(selectedCommunityIds), [selectedCommunityIds]);
 
   const dnaMap = useMemo(() => {
     const map = new Map<string, PatchDnaSummary>();
@@ -296,6 +320,11 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
     [importedPatches, selectedImportedSet]
   );
 
+  const selectedCommunityEntries = useMemo(
+    () => communityEntries.filter((e) => selectedCommunitySet.has(e.id)),
+    [communityEntries, selectedCommunitySet]
+  );
+
   const handleInspect = async (userIndex: number) => {
     setInspectingIdx(userIndex);
     try {
@@ -310,9 +339,9 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 gap-2.5">
-      {/* Row 1: Fixed Title + Tabs (left) | Library Sub-tab Switcher (center) | Actions (right) */}
+      {/* Row 1: Fixed Title + 4 Unified Tabs (left) | Consistent Import/Export Actions (far right) */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#283040] shrink-0">
-        <div className={`flex flex-wrap items-center gap-2.5 min-w-0 ${tab === 'imported' ? 'flex-1' : ''}`}>
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
             <ListMusic className="w-4 h-4 text-orange-400" />
             <h2 className="text-sm font-bold uppercase tracking-widest text-white">
@@ -326,8 +355,6 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
               onClick={() => {
                 setTab('user');
                 setOnlySelected(false);
-                setConfirmDeleteAll(false);
-                setConfirmDeleteSelG5l(false);
                 lastCheckedIdxRef.current = null;
               }}
               className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase cursor-pointer ${
@@ -339,25 +366,35 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setTab('imported');
+                setTab('mine');
                 setOnlySelected(false);
-                setConfirmDeleteAll(false);
-                setConfirmDeleteSelG5l(false);
                 lastCheckedIdxRef.current = null;
-                if (librarySubTab === 'community') onEnsureCommunityLoaded();
               }}
               className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase cursor-pointer ${
-                tab === 'imported' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-500 hover:text-slate-300'
+                tab === 'mine' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-500 hover:text-slate-300'
               }`}
             >
-              Library ({importedPatches.length})
+              My Library ({importedPatches.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('community');
+                setOnlySelected(false);
+                lastCheckedIdxRef.current = null;
+                onEnsureCommunityLoaded();
+              }}
+              className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase cursor-pointer ${
+                tab === 'community' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              Community{communityEntries.length > 0 ? ` (${communityEntries.length})` : ''}
             </button>
             <button
               type="button"
               onClick={() => {
                 setTab('presets');
-                setConfirmDeleteAll(false);
-                setConfirmDeleteSelG5l(false);
+                setOnlySelected(false);
               }}
               className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase cursor-pointer ${
                 tab === 'presets' ? 'bg-purple-500/20 text-purple-300' : 'text-slate-500 hover:text-slate-300'
@@ -368,44 +405,76 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
           </div>
         </div>
 
-        {tab === 'imported' && (
-          <div className="flex items-center justify-center shrink-0">
-            <div className="flex items-center gap-0.5 bg-[#0d1016] border border-[#283040] rounded-lg p-0.5">
+        {/* Right: IMPORT & EXPORT ALWAYS anchored at the far right */}
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          {tab === 'mine' && (
+            <>
+              {importedPatches.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAll(true)}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0d1016] hover:bg-red-500/15 border border-[#2d374a] hover:border-red-500/40 text-[10px] font-bold uppercase text-red-300 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Delete All
+                </button>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".g5l,.syx,.mid"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    onImportFile(file);
+                    setSelectedImportedIds([]);
+                  }
+                  e.target.value = '';
+                }}
+              />
               <button
                 type="button"
-                onClick={() => {
-                  setLibrarySubTab('mine');
-                  setOnlySelected(false);
-                }}
-                className={`px-3 py-1 rounded text-[10px] font-bold uppercase cursor-pointer ${
-                  librarySubTab === 'mine'
-                    ? 'bg-cyan-500/20 text-cyan-300'
-                    : 'text-slate-500 hover:text-slate-300'
-                }`}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-[10px] font-bold uppercase tracking-wider text-slate-200 cursor-pointer"
+                title="Import .g5l, .syx, or .mid patch files"
               >
-                My Library ({importedPatches.length})
+                <Download className="w-3.5 h-3.5 text-cyan-300" />
+                Import
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLibrarySubTab('community');
-                  setOnlySelected(false);
-                  onEnsureCommunityLoaded();
+              <ExportPatchButton
+                count={selectedImportedPatches.length}
+                disabled={selectedImportedPatches.length === 0}
+                onExportG5l={() => onExportG5l(selectedImportedPatches)}
+                onExportSyx={() => {
+                  if (selectedImportedPatches[0]) onExportPatch(selectedImportedPatches[0]);
                 }}
-                className={`px-3 py-1 rounded text-[10px] font-bold uppercase cursor-pointer ${
-                  librarySubTab === 'community'
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'text-slate-500 hover:text-slate-300'
-                }`}
-              >
-                Community{communityEntries.length > 0 ? ` (${communityEntries.length})` : ''}
-              </button>
-            </div>
-          </div>
-        )}
+              />
+            </>
+          )}
 
-        {/* Right: Consistent action bar for every tab */}
-        <div className={`flex flex-wrap items-center justify-end gap-2 ${tab === 'imported' ? 'flex-1 min-w-0' : 'shrink-0'}`}>
+          {tab === 'community' && (
+            <>
+              <button
+                type="button"
+                disabled={selectedCommunityEntries.length === 0}
+                onClick={() => onPromoteCommunitySelected(selectedCommunityEntries)}
+                className="flex items-center justify-center min-w-[172px] font-mono-num gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[10px] font-bold uppercase tracking-wider text-cyan-200 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                Add to My Library ({selectedCommunityEntries.length})
+              </button>
+              <ExportPatchButton
+                count={selectedCommunityEntries.length}
+                disabled={selectedCommunityEntries.length === 0}
+                onExportG5l={() => onExportCommunityG5l(selectedCommunityEntries)}
+                onExportSyx={() => {
+                  if (selectedCommunityEntries[0]) onExportCommunitySyx(selectedCommunityEntries[0]);
+                }}
+              />
+            </>
+          )}
+
           {tab === 'user' && (
             <>
               {midiState.connected && (
@@ -433,109 +502,60 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                disabled={selectedUserPatches.length !== 1}
-                title={
-                  selectedUserPatches.length === 1
-                    ? `Export ${selectedUserPatches[0].bankLabel} as single .syx`
-                    : 'Select exactly 1 patch to export .syx (use Backup .g5l for multiple)'
-                }
-                onClick={() => {
-                  if (selectedUserPatches.length === 1) onExportPatch(selectedUserPatches[0]);
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-[10px] font-bold uppercase text-slate-200 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-              >
-                <FileOutput className="w-3.5 h-3.5" />
-                Export .syx
-              </button>
-              <button
-                type="button"
-                disabled={!midiState.connected || isBusy || selectedUserIndices.length === 0}
-                onClick={() => onStartBackup(selectedUserIndices)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold uppercase text-orange-300 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-              >
-                <HardDriveDownload className="w-3.5 h-3.5" />
-                Backup .g5l ({selectedUserIndices.length})
-              </button>
-            </>
-          )}
-
-          {tab === 'imported' && librarySubTab === 'mine' && (
-            <>
               <input
-                ref={fileInputRef}
+                ref={userRestoreFileRef}
                 type="file"
                 accept=".g5l,.syx,.mid"
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) {
-                    onImportFile(file);
-                    setSelectedImportedIds([]);
+                    void onParsePatchFileForRestore(file).then((parsed) => {
+                      if (!parsed || parsed.patches.length === 0) return;
+                      const defaultDest =
+                        selectedUserIndices.length > 0 ? Math.min(...selectedUserIndices) : 0;
+                      setPendingUserImportRestore({
+                        fileName: parsed.fileName,
+                        patches: parsed.patches,
+                        destSlot: defaultDest,
+                      });
+                    });
                   }
                   e.target.value = '';
                 }}
               />
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-[10px] font-bold uppercase text-slate-200 cursor-pointer"
+                disabled={isBusy}
+                onClick={() => userRestoreFileRef.current?.click()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-[10px] font-bold uppercase tracking-wider text-slate-200 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                title="Import a .g5l, .syx, or .mid file to restore into GR-55 User slots"
               >
-                <FolderInput className="w-3.5 h-3.5 text-cyan-300" />
-                Import .g5l / .syx / .mid
+                <Download className="w-3.5 h-3.5 text-cyan-300" />
+                Import
               </button>
-
-              <button
-                type="button"
-                disabled={selectedImportedPatches.length === 0}
-                onClick={() => onExportG5l(selectedImportedPatches)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold uppercase text-orange-300 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-                title="Export selected Library patches to a .g5l file"
-              >
-                <HardDriveDownload className="w-3.5 h-3.5" />
-                Export .g5l ({selectedImportedPatches.length})
-              </button>
-
-              {importedPatches.length > 0 && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteAll((v) => !v)}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0d1016] hover:bg-red-500/15 border border-[#2d374a] hover:border-red-500/40 text-[10px] font-bold uppercase text-red-300 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Delete All
-                  </button>
-                  {confirmDeleteAll && (
-                    <div className="absolute right-0 top-full mt-1 z-50 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161b26] border border-red-500/50 shadow-xl whitespace-nowrap">
-                      <span className="text-[10px] font-bold uppercase text-red-300">
-                        Delete all {importedPatches.length}?
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDeleteAllImported();
-                          setSelectedImportedIds([]);
-                          setConfirmDeleteAll(false);
-                        }}
-                        className="p-0.5 rounded bg-red-500/30 text-red-100 cursor-pointer"
-                        title="Confirm delete all"
-                      >
-                        <Check className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteAll(false)}
-                        className="p-0.5 rounded bg-[#0d1016] text-slate-300 cursor-pointer"
-                        title="Cancel"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+              <ExportPatchButton
+                count={selectedUserIndices.length}
+                disabled={
+                  isBusy ||
+                  selectedUserIndices.length === 0 ||
+                  (!midiState.connected &&
+                    !selectedUserPatches.every((p) => p.rawSyx && p.rawSyx.length >= 1333))
+                }
+                onExportG5l={() => {
+                  if (midiState.connected) onStartBackup(selectedUserIndices);
+                  else onExportG5l(selectedUserPatches);
+                }}
+                onExportSyx={() => {
+                  const one = selectedUserPatches[0];
+                  if (!one) return;
+                  if (one.rawSyx && one.rawSyx.length >= 1333) {
+                    onExportPatch(one);
+                  } else if (midiState.connected && typeof one.userIndex === 'number') {
+                    onExportLiveUserSyx(one.userIndex);
+                  }
+                }}
+              />
             </>
           )}
 
@@ -555,10 +575,11 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
               <button
                 type="button"
                 onClick={() => presetImportRef.current?.click()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-[10px] font-bold uppercase text-slate-200 cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-[10px] font-bold uppercase tracking-wider text-slate-200 cursor-pointer"
+                title="Import block presets (.json)"
               >
-                <FolderInput className="w-3.5 h-3.5 text-cyan-300" />
-                Import .json
+                <Download className="w-3.5 h-3.5 text-cyan-300" />
+                Import
               </button>
               <button
                 type="button"
@@ -566,10 +587,11 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
                 onClick={() =>
                   onExportBlockPresets(selectedPresetIds.length > 0 ? selectedPresetIds : undefined)
                 }
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold uppercase text-orange-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex items-center justify-center min-w-[116px] gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold uppercase tracking-wider text-orange-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+                title="Export block presets (.json)"
               >
-                <FileOutput className="w-3.5 h-3.5" />
-                Export .json ({exportPresetCount})
+                <Upload className="w-3.5 h-3.5" />
+                Export ({exportPresetCount})
               </button>
             </>
           )}
@@ -591,7 +613,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
         />
       ) : (
         <>
-          {tab === 'imported' && librarySubTab === 'community' ? (
+          {tab === 'community' ? (
             <CommunityLibraryPanel
               entries={communityEntries}
               categories={communityCategories}
@@ -601,6 +623,8 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
               query={query}
               onQueryChange={setQuery}
               favorites={favorites}
+              selectedIds={selectedCommunityIds}
+              onChangeSelectedIds={setSelectedCommunityIds}
               onToggleFavorite={onToggleFavorite}
               onRetryLoad={onEnsureCommunityLoaded}
               onAudition={onAuditionCommunity}
@@ -608,9 +632,9 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
               onCopyCommunity={onCopyCommunity}
               onWriteCommunity={onWriteCommunity}
               onSaveOneToLibrary={onSaveCommunityToLibrary}
+              onExportOneG5l={(entry) => onExportCommunityG5l([entry])}
               onExportOneSyx={onExportCommunitySyx}
-              onPromoteSelected={onPromoteCommunitySelected}
-              onExportSelectedG5l={onExportCommunityG5l}
+              onImportBlockFromCommunity={onImportBlockFromCommunity}
             />
           ) : (
             <>
@@ -668,47 +692,17 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
               </span>
             </div>
 
-            {tab === 'imported' && (
+            {tab === 'mine' && (
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <button
-                    type="button"
-                    disabled={selectedImportedPatches.length === 0}
-                    onClick={() => setConfirmDeleteSelG5l((v) => !v)}
-                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0d1016] hover:bg-red-500/15 border border-[#2d374a] hover:border-red-500/40 text-[10px] font-bold uppercase text-red-300 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Delete Selected ({selectedImportedPatches.length})
-                  </button>
-                  {confirmDeleteSelG5l && selectedImportedPatches.length > 0 && (
-                    <div className="absolute right-0 top-full mt-1 z-50 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161b26] border border-red-500/50 shadow-xl whitespace-nowrap">
-                      <span className="text-[10px] font-bold uppercase text-red-300">
-                        Delete {selectedImportedPatches.length}?
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onRemoveSelectedImported(selectedImportedIds);
-                          setSelectedImportedIds([]);
-                          setOnlySelected(false);
-                          setConfirmDeleteSelG5l(false);
-                        }}
-                        className="p-0.5 rounded bg-red-500/30 text-red-100 cursor-pointer"
-                        title="Confirm delete"
-                      >
-                        <Check className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteSelG5l(false)}
-                        className="p-0.5 rounded bg-[#0d1016] text-slate-300 cursor-pointer"
-                        title="Cancel"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  disabled={selectedImportedPatches.length === 0}
+                  onClick={() => setConfirmDeleteSelG5l(true)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0d1016] hover:bg-red-500/15 border border-[#2d374a] hover:border-red-500/40 text-[10px] font-bold uppercase text-red-300 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Delete Selected ({selectedImportedPatches.length})
+                </button>
 
                 <span className="text-[10px] text-slate-500">Restore to:</span>
                 <StudioSelect
@@ -728,7 +722,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
                   onClick={() => onStartRestore(selectedImportedPatches, restoreStart)}
                   className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[10px] font-bold uppercase text-cyan-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  <FileOutput className="w-3.5 h-3.5" />
+                  <Upload className="w-3.5 h-3.5" />
                   Restore Selected ({selectedImportedPatches.length})
                 </button>
               </div>
@@ -917,7 +911,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
                           >
                             <ExternalLink className="w-3 h-3" />
                           </button>
-                          {tab === 'imported' && (
+                          {tab === 'mine' && (
                             <>
                               <button
                                 type="button"
@@ -968,7 +962,7 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
                 {filtered.length === 0 && (
                   <tr>
                     <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
-                      {tab === 'imported' && importedPatches.length === 0
+                      {tab === 'mine' && importedPatches.length === 0
                         ? 'Your personal library is empty. Import a .g5l / .syx file or add patches from Community.'
                         : 'No patches match the current filter.'}
                     </td>
@@ -989,20 +983,122 @@ export const PatchManagerView: React.FC<PatchManagerViewProps> = ({
           y={contextMenu.y}
           patch={contextMenu.patch}
           copiedPatchName={copiedPatchName}
-          canRemove={tab === 'imported'}
+          canRemove={tab === 'mine'}
           onClose={() => setContextMenu(null)}
           onLoadAudition={onAuditionPatch}
           onOpenEditor={onEditPatchInStudio}
           onCopy={onCopyPatch}
           onPaste={onPastePatch}
+          onImportBlock={onImportBlockFromPatch}
           onWrite={onOpenWriteForPatch}
           onSaveToManager={onSaveToManager}
+          onExportG5l={(patch) => onExportG5l([patch])}
           onExportSyx={onExportPatch}
           onRemove={(patch) => {
             onRemoveImportedPatch(patch.id);
             setSelectedImportedIds((prev) => prev.filter((id) => id !== patch.id));
           }}
         />
+      )}
+
+      {confirmDeleteAll && (
+        <ConfirmModal
+          title="Delete All Library Patches"
+          message={`Delete all ${importedPatches.length} patch(es) from My Library? Your GR-55 memory will not be affected.`}
+          confirmLabel="Delete All"
+          tone="danger"
+          onConfirm={() => {
+            onDeleteAllImported();
+            setSelectedImportedIds([]);
+          }}
+          onClose={() => setConfirmDeleteAll(false)}
+        />
+      )}
+
+      {confirmDeleteSelG5l && selectedImportedPatches.length > 0 && (
+        <ConfirmModal
+          title="Delete Selected Patches"
+          message={`Delete ${selectedImportedPatches.length} selected patch(es) from My Library? Your GR-55 memory will not be affected.`}
+          confirmLabel="Delete Selected"
+          tone="danger"
+          onConfirm={() => {
+            onRemoveSelectedImported(selectedImportedIds);
+            setSelectedImportedIds([]);
+            setOnlySelected(false);
+          }}
+          onClose={() => setConfirmDeleteSelG5l(false)}
+        />
+      )}
+
+      {pendingUserImportRestore && (
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={() => setPendingUserImportRestore(null)}
+        >
+          <div
+            className="w-full max-w-md bg-[#141821] border border-amber-500/40 rounded-2xl shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-widest text-white">
+                Import to GR-55 User Slots
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPendingUserImportRestore(null)}
+                className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Ready to write <strong className="text-cyan-300">{pendingUserImportRestore.patches.length}</strong>{' '}
+              patch(es) from <strong className="text-white">{pendingUserImportRestore.fileName}</strong>{' '}
+              directly to GR-55 User memory. Automatic Safety Snapshots will be captured first.
+            </p>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1.5">
+                Start Destination Slot
+              </label>
+              <StudioSelect
+                value={pendingUserImportRestore.destSlot}
+                onValueChange={(v) =>
+                  setPendingUserImportRestore((curr) =>
+                    curr ? { ...curr, destSlot: Number(v) } : null
+                  )
+                }
+                className="w-full bg-[#0d1016] border border-[#2d374a] rounded-lg px-3 py-2 text-xs font-mono-num text-white"
+              >
+                {userPatches.map((p, idx) => (
+                  <option key={p.id} value={idx}>
+                    {slotLabel(idx)} — {p.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingUserImportRestore(null)}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 bg-[#1c222e] hover:bg-[#252d3d] border border-[#2f394d] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!midiState.connected}
+                onClick={() => {
+                  const req = pendingUserImportRestore;
+                  setPendingUserImportRestore(null);
+                  onStartRestore(req.patches, req.destSlot);
+                }}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider text-white bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {midiState.connected ? 'Restore to GR-55' : 'Connect GR-55 First'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

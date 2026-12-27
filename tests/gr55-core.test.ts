@@ -6,15 +6,21 @@ import { describe, it } from 'node:test';
 
 import { resolveAssignTargetSpec } from '../src/core/assignTargetSpecs';
 import {
+  buildSnapshotExportPatches,
+  MAX_SAFETY_SNAPSHOTS,
   parseWorkspaceBackup,
+  prependSafetySnapshot,
+  SafetySnapshotEntry,
   serializeWorkspaceBackup,
 } from '../src/storage/patchStorage';
 import {
   applyBlockSnapshot,
+  cherryPickBlock,
   describeBlockPreset,
   extractBlockSnapshot,
   findMatchingPresetId,
 } from '../src/core/blockPresets';
+import { DEFAULT_USER_SETTINGS, sanitizeUserSettings } from '../src/core/userSettings';
 import {
   decodeCommunityPack,
   materializeCommunityPatch,
@@ -22,8 +28,11 @@ import {
 import { computeEqResponseDb, sampleEqCurve } from '../src/core/eqResponse';
 import { exportPatchesToG5l, exportPatchToSyx, parsePatchFile } from '../src/core/g5lParser';
 import {
+  analyzeWorkspacePatchMerge,
+  applyPatchNameToSyx,
   findImportNameConflicts,
   mergeImportedBatch,
+  mergeWorkspacePatches,
   savePatchToManagerList,
   suggestUniquePatchName,
 } from '../src/core/managerLibrary';
@@ -33,9 +42,11 @@ import {
   arePatchBytesEqual,
   assignByteAddr,
   createDefaultPatch,
+  extractChangedBlockFrames,
   GR55_DATA,
   patchFromRawSyx,
   readSyxByte,
+  SYX_BLOCK_BASES,
   syxByteIndex,
   writeSyxByte,
 } from '../src/core/patchModel';
@@ -58,6 +69,7 @@ import {
   parseCurrentPatchReply,
   parseIncomingDt1,
   parseIncomingNameReply,
+  retargetSyxToTempBuffer,
   retargetSyxToUserSlot,
   ui100ToMidi127,
   uiPanToMidi127,
@@ -551,6 +563,48 @@ describe('Manager library & duplicate conflict resolution', () => {
     assert.equal(kept.next.length, 3);
     assert.ok(kept.next.some((p) => p.name === 'Alpha 2'));
   });
+
+  it('skips byte-identical patches in workspace merge and resolves real conflicts per strategy', () => {
+    const syxAlpha = applyPatchNameToSyx(DEFAULT_SYX, 'Alpha');
+    const syxAlphaEdited = applyPatchNameToSyx(DEFAULT_SYX, 'Alpha');
+    writeSyxByte(syxAlphaEdited, 0x07, 0x02, 77); // different AMP gain
+    const syxBeta = applyPatchNameToSyx(DEFAULT_SYX, 'Beta');
+
+    const { next: existing } = savePatchToManagerList([], syxAlpha, 'Alpha', 'new');
+    const incIdentical = patchFromRawSyx(syxAlpha, 'i-same', 'LIB 01');
+    const incBeta = patchFromRawSyx(syxBeta, 'i-beta', 'LIB 02');
+    const incConflict = patchFromRawSyx(syxAlphaEdited, 'i-diff', 'LIB 03');
+
+    // Identical re-import + new patch: NEVER creates "Alpha 2"
+    const analysisSame = analyzeWorkspacePatchMerge(existing, [incIdentical, incBeta], DEFAULT_SYX);
+    assert.deepEqual(analysisSame, { newCount: 1, identicalCount: 1, conflictCount: 0 });
+
+    const mergedKeepSame = mergeWorkspacePatches(existing, [incIdentical, incBeta], 'keep_both', DEFAULT_SYX);
+    assert.equal(mergedKeepSame.identicalSkipped, 1);
+    assert.equal(mergedKeepSame.added, 1);
+    assert.equal(mergedKeepSame.next.length, 2);
+    assert.ok(!mergedKeepSame.next.some((p) => p.name === 'Alpha 2'));
+
+    // Real conflict (same name, different bytes)
+    const analysisDiff = analyzeWorkspacePatchMerge(existing, [incConflict], DEFAULT_SYX);
+    assert.deepEqual(analysisDiff, { newCount: 0, identicalCount: 0, conflictCount: 1 });
+
+    const skipped = mergeWorkspacePatches(existing, [incConflict], 'skip', DEFAULT_SYX);
+    assert.equal(skipped.skipped, 1);
+    assert.equal(skipped.next.length, 1);
+    assert.equal(arePatchBytesEqual(skipped.next[0].rawSyx, syxAlpha), true);
+
+    const overwritten = mergeWorkspacePatches(existing, [incConflict], 'replace', DEFAULT_SYX);
+    assert.equal(overwritten.replaced, 1);
+    assert.equal(overwritten.next.length, 1);
+    assert.equal(overwritten.next[0].id, existing[0].id);
+    assert.equal(readSyxByte(overwritten.next[0].rawSyx!, 0x07, 0x02), 77);
+
+    const keptBoth = mergeWorkspacePatches(existing, [incConflict], 'keep_both', DEFAULT_SYX);
+    assert.equal(keptBoth.added, 1);
+    assert.equal(keptBoth.next.length, 2);
+    assert.ok(keptBoth.next.some((p) => p.name === 'Alpha 2'));
+  });
 });
 
 describe('Parametric EQ frequency response DSP', () => {
@@ -674,7 +728,9 @@ describe('SMF (.mid) import, System .syx backup/restore & advanced filters', () 
     const fbSysPath = path.resolve('../gr55floorboard_source/system.syx');
     if (fs.existsSync(fbSysPath)) {
       const parsed = parseSystemSyx(new Uint8Array(fs.readFileSync(fbSysPath)));
-      assert.equal(parsed.frames.length, 13);
+      // FloorBoard's shipped system.syx has 2 frames (02:00:02 and 02:00:03) with off-by-1 checksums;
+      // strict checksum verification accepts the 11 valid frames and rejects the 2 bad ones.
+      assert.equal(parsed.frames.length, 11);
     }
   });
 
@@ -799,15 +855,19 @@ describe('GR55WebMidi lifecycle, queue & coalescing', () => {
       const sendReplyForSlot = (idx: number, byteVal: number) => {
         const addr0 = 0x20 + Math.floor(idx / 128);
         const addr1 = idx % 128;
-        const payload = [addr0, addr1, 0x31, 0x00, byteVal];
-        const msg = new Uint8Array([
-          ...GR55_HEADER,
-          0x12,
-          ...payload,
-          calculateRolandChecksum(payload),
-          0xf7,
-        ]);
-        env.input.onmidimessage?.({ data: msg });
+        for (const blk of SYX_BLOCK_BASES) {
+          const data = new Array<number>(blk.length).fill(0);
+          if (blk.lsb === 0x31 && blk.startOffset === 0x00) data[0] = byteVal;
+          const payload = [addr0, addr1, blk.lsb, blk.startOffset, ...data];
+          const msg = new Uint8Array([
+            ...GR55_HEADER,
+            0x12,
+            ...payload,
+            calculateRolandChecksum(payload),
+            0xf7,
+          ]);
+          env.input.onmidimessage?.({ data: msg });
+        }
       };
 
       const p1 = midi.readUserPatchFull(0, false);
@@ -825,6 +885,20 @@ describe('GR55WebMidi lifecycle, queue & coalescing', () => {
       const r2 = await p2;
       assert.ok(r2);
       assert.equal(readSyxByte(r2, 0x31, 0x00), 22);
+
+      // Partial reply (missing blocks) must be rejected as null
+      const pPartial = midi.readUserPatchFull(3, false);
+      const partialPayload = [0x20, 0x03, 0x31, 0x00, 99];
+      env.input.onmidimessage?.({
+        data: new Uint8Array([
+          ...GR55_HEADER,
+          0x12,
+          ...partialPayload,
+          calculateRolandChecksum(partialPayload),
+          0xf7,
+        ]),
+      });
+      assert.equal(await pPartial, null);
 
       // Disconnect during active read resolves immediately with null
       const pending = midi.readUserPatchFull(2, false);
@@ -970,19 +1044,462 @@ describe('Bloco 5: resolveAssignTargetSpec & workspace backup serialization', ()
     patch.name = 'Workspace Test';
     patch.category = 'LIB';
 
+    const snap: SafetySnapshotEntry = {
+      id: 'snap-1',
+      userIndex: 21,
+      bankLabel: 'U08-1',
+      previousName: 'BY-TOR',
+      overwrittenBy: 'BY-TOR EDIT',
+      reason: 'write',
+      timestamp: '2026-12-26T22:00:00.000Z',
+      rawSyx: new Uint8Array(DEFAULT_SYX),
+    };
+
     const json = serializeWorkspaceBackup({
+      userSettings: {
+        ...DEFAULT_USER_SETTINGS,
+        sidebarClickMode: 'single',
+        autoSyncIntervalSec: 10,
+      },
       importedPatches: [patch],
       blockPresets: [{ id: 'bp-1', group: 'amp', name: 'Warm Lead', slices: [[1, 2, 3]] }],
       patchDescriptions: { 'g5l:workspace test': 'Main solo tone' },
       favorites: ['user:0', 'blockpreset:bp-1'],
+      safetySnapshots: [snap],
     });
 
     const restored = parseWorkspaceBackup(json);
+    assert.ok(restored.userSettings);
+    assert.equal(restored.userSettings.sidebarClickMode, 'single');
+    assert.equal(restored.userSettings.autoSyncIntervalSec, 10);
     assert.equal(restored.importedPatches.length, 1);
     assert.equal(restored.importedPatches[0].name, 'Workspace Test');
     assert.equal(restored.blockPresets.length, 1);
     assert.equal(restored.blockPresets[0].name, 'Warm Lead');
     assert.equal(restored.patchDescriptions['g5l:workspace test'], 'Main solo tone');
     assert.deepEqual(restored.favorites, ['user:0', 'blockpreset:bp-1']);
+    assert.equal(restored.safetySnapshots.length, 1);
+    assert.equal(restored.safetySnapshots[0].previousName, 'BY-TOR');
+    assert.equal(restored.safetySnapshots[0].rawSyx.length, 1333);
+    assert.equal(arePatchBytesEqual(restored.safetySnapshots[0].rawSyx, snap.rawSyx), true);
+
+    // Legacy backup JSON without userSettings or safetySnapshots stays backward-compatible
+    const legacyJson = JSON.stringify({
+      format: 'gr55-studio-workspace',
+      version: 1,
+      exportedAt: '2026-01-01T00:00:00.000Z',
+      importedPatches: [],
+      blockPresets: [],
+      patchDescriptions: {},
+      favorites: [],
+    });
+    const legacy = parseWorkspaceBackup(legacyJson);
+    assert.equal(legacy.userSettings, null);
+    assert.equal(legacy.safetySnapshots.length, 0);
+  });
+
+  it('numbers duplicate snapshot names with #1/#2 without mutating original rawSyx', () => {
+    const rawA = applyPatchNameToSyx(DEFAULT_SYX, 'BY-TOR');
+    const rawB = applyPatchNameToSyx(DEFAULT_SYX, 'BY-TOR');
+    const rawUnique = applyPatchNameToSyx(DEFAULT_SYX, 'UNIQUE PATCH');
+    const rawLong = applyPatchNameToSyx(DEFAULT_SYX, 'ABCDEFGHIJKLMNOP');
+    const originalCopy = new Uint8Array(rawA);
+
+    const snaps: SafetySnapshotEntry[] = [
+      {
+        id: 's1',
+        userIndex: 21,
+        bankLabel: 'U08-1',
+        previousName: 'BY-TOR',
+        overwrittenBy: 'Edit 1',
+        reason: 'write',
+        timestamp: '2026-12-26T22:01:00.000Z',
+        rawSyx: rawA,
+      },
+      {
+        id: 's2',
+        userIndex: 21,
+        bankLabel: 'U08-1',
+        previousName: 'BY-TOR',
+        overwrittenBy: 'Edit 2',
+        reason: 'write',
+        timestamp: '2026-12-26T22:02:00.000Z',
+        rawSyx: rawB,
+      },
+      {
+        id: 's3',
+        userIndex: 22,
+        bankLabel: 'U08-2',
+        previousName: 'UNIQUE PATCH',
+        overwrittenBy: 'Edit 3',
+        reason: 'write',
+        timestamp: '2026-12-26T22:03:00.000Z',
+        rawSyx: rawUnique,
+      },
+      {
+        id: 's4',
+        userIndex: 23,
+        bankLabel: 'U08-3',
+        previousName: 'ABCDEFGHIJKLMNOP',
+        overwrittenBy: 'Edit 4',
+        reason: 'write',
+        timestamp: '2026-12-26T22:04:00.000Z',
+        rawSyx: rawLong,
+      },
+      {
+        id: 's5',
+        userIndex: 23,
+        bankLabel: 'U08-3',
+        previousName: 'ABCDEFGHIJKLMNOP',
+        overwrittenBy: 'Edit 5',
+        reason: 'write',
+        timestamp: '2026-12-26T22:05:00.000Z',
+        rawSyx: rawLong,
+      },
+    ];
+
+    const exported = buildSnapshotExportPatches(snaps);
+    assert.equal(exported[0].name, 'BY-TOR #1');
+    assert.equal(exported[1].name, 'BY-TOR #2');
+    assert.equal(exported[2].name, 'UNIQUE PATCH');
+    assert.equal(exported[3].name, 'ABCDEFGHIJKLM #1');
+    assert.equal(exported[4].name, 'ABCDEFGHIJKLM #2');
+    assert.ok(exported.every((p) => p.name.length <= 16));
+    assert.equal(arePatchBytesEqual(snaps[0].rawSyx, originalCopy), true);
+  });
+});
+
+describe('Fase 6: userSettings, MIDI monitor ring buffer & cherry-pick blocks', () => {
+  it('sanitizes invalid user settings back to safe defaults', () => {
+    const cleaned = sanitizeUserSettings({
+      sidebarClickMode: 'triple',
+      moduleViewMode: 'popup',
+      autoSyncDefault: true,
+      autoSyncIntervalSec: 99,
+      verifyFlashDefault: false,
+      midiMonitorEnabled: true,
+    });
+    assert.equal(cleaned.sidebarClickMode, DEFAULT_USER_SETTINGS.sidebarClickMode);
+    assert.equal(cleaned.moduleViewMode, DEFAULT_USER_SETTINGS.moduleViewMode);
+    assert.equal(cleaned.autoSyncDefault, true);
+    assert.equal(cleaned.autoSyncIntervalSec, DEFAULT_USER_SETTINGS.autoSyncIntervalSec);
+    assert.equal(cleaned.verifyFlashDefault, false);
+    assert.equal(cleaned.midiMonitorEnabled, true);
+  });
+
+  it('cherry-picks AMP and cross-copies PCM 1 -> PCM 2 without touching unrelated blocks', () => {
+    const source = new Uint8Array(DEFAULT_SYX);
+    const dest = new Uint8Array(DEFAULT_SYX);
+
+    // Distinct AMP type on source (07:01) and PCM1 tone MSB/LSB on source (20:01..02)
+    writeSyxByte(source, 0x07, 0x01, 25);
+    writeSyxByte(source, 0x20, 0x01, 3);
+    writeSyxByte(source, 0x20, 0x02, 42);
+    // Distinct Reverb level on dest (06:0E) to verify unrelated block is untouched
+    writeSyxByte(dest, 0x06, 0x0e, 77);
+
+    const ampPick = cherryPickBlock(source, dest, 'amp', 'amp');
+    assert.equal(readSyxByte(ampPick.nextRawSyx, 0x07, 0x01), 25);
+    assert.equal(readSyxByte(ampPick.nextRawSyx, 0x06, 0x0e), 77);
+
+    const pcmPick = cherryPickBlock(source, ampPick.nextRawSyx, 'pcm1', 'pcm2');
+    assert.equal(readSyxByte(pcmPick.nextRawSyx, 0x21, 0x01), 3);
+    assert.equal(readSyxByte(pcmPick.nextRawSyx, 0x21, 0x02), 42);
+    assert.equal(readSyxByte(pcmPick.nextRawSyx, 0x06, 0x0e), 77);
+  });
+
+  it('records, caps at 200, and clears MIDI monitor log entries', async () => {
+    const midi = new GR55WebMidi();
+    let seenCount = 0;
+    const unsubscribe = midi.subscribeLogEntries((entries) => {
+      seenCount = entries.length;
+    });
+    const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        requestMIDIAccess: async () => ({
+          inputs: new Map(),
+          outputs: new Map([['out-1', { id: 'out-1', name: 'GR-55', state: 'connected', send() {} }]]),
+          onstatechange: null,
+        }),
+      },
+    });
+
+    try {
+      await midi.connect();
+      for (let i = 0; i < 210; i++) {
+        midi.sendRawSyx(new Uint8Array([0xf0, 0x41, 0x10, i & 0x7f, 0xf7]));
+      }
+      assert.equal(midi.getLogHistory().length, 200);
+      assert.equal(seenCount, 200);
+
+      midi.clearLogHistory();
+      assert.equal(midi.getLogHistory().length, 0);
+      assert.equal(seenCount, 0);
+    } finally {
+      unsubscribe();
+      midi.disconnect();
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: prevNavigator,
+      });
+    }
+  });
+});
+
+describe('Diagnostics fixes: C1 round-trip, C3 safe write, I5/C5 validation & I6 port safety', () => {
+  it('round-trips ALL 2,808 community patches byte-for-byte with 0 differences', () => {
+    const gzBytes = fs.readFileSync(path.resolve('public/community-patches.bin.gz'));
+    const raw = new Uint8Array(zlib.gunzipSync(gzBytes));
+    const pack = decodeCommunityPack(raw, DEFAULT_SYX);
+    let diffCount = 0;
+    for (const entry of pack.entries) {
+      const mat = materializeCommunityPatch(entry, DEFAULT_SYX);
+      const exported = exportPatchToSyx(mat, DEFAULT_SYX);
+      if (!arePatchBytesEqual(mat.rawSyx, exported)) {
+        diffCount++;
+      }
+    }
+    assert.equal(diffCount, 0, `Expected 0 byte differences across ${pack.entries.length} patches`);
+  });
+
+  it('uses zero-based centers for Modeling Pitch (0x18/0x32), 12-String, and 2-byte PCM Portamento', () => {
+    const buf = new Uint8Array(DEFAULT_SYX);
+    // Modeling String 1 pitch = 0 (24), fine = 0 (50)
+    writeSyxByte(buf, 0x10, 0x11, 24);
+    writeSyxByte(buf, 0x10, 0x12, 50);
+    // Modeling 12-String Pitch 1 = +12 (36), Fine 1 = +10 (60)
+    writeSyxByte(buf, 0x10, 0x1f, 36);
+    writeSyxByte(buf, 0x10, 0x20, 60);
+    // PCM 1 Portamento Time = 25 (nibbled 0x01, 0x09)
+    writeSyxByte(buf, 0x20, 0x0d, 1);
+    writeSyxByte(buf, 0x20, 0x0e, 9);
+
+    const parsed = patchFromRawSyx(buf, 'enc-1', 'U01-1');
+    assert.equal(parsed.modeling.stringPitchShift[0], 0);
+    assert.equal(parsed.modeling.stringPitchFine[0], 0);
+    assert.equal(parsed.modeling.twelveStrShift[0], 12);
+    assert.equal(parsed.modeling.twelveStrFine[0], 10);
+    assert.equal(parsed.pcm1.portamentoTime, 25);
+
+    // Offline export encodes with exact hardware centers & nibbles
+    const offline = createDefaultPatch('off-enc', 'U01-1', 'Enc Test');
+    offline.modeling.stringPitchShift = [-12, 0, 12, 0, 0, 0];
+    offline.modeling.stringPitchFine = [-5, 0, 5, 0, 0, 0];
+    offline.modeling.twelveStrShift = [0, 0, 12, 12, 12, 12];
+    offline.modeling.twelveStrFine = [0, 0, 10, -10, 0, 0];
+    offline.pcm1.portamentoTime = 25;
+    const exported = exportPatchToSyx(offline, DEFAULT_SYX);
+    assert.equal(readSyxByte(exported, 0x10, 0x11), 12); // -12 + 24
+    assert.equal(readSyxByte(exported, 0x10, 0x12), 45); // -5 + 50
+    assert.equal(readSyxByte(exported, 0x10, 0x23), 36); // +12 + 24
+    assert.equal(readSyxByte(exported, 0x10, 0x24), 60); // +10 + 50
+    assert.equal(readSyxByte(exported, 0x20, 0x0d), 1);
+    assert.equal(readSyxByte(exported, 0x20, 0x0e), 9);
+  });
+
+  it('rejects truncated/foreign .syx files and corrupted System .syx checksums', () => {
+    const truncated = new Uint8Array(200);
+    truncated[0] = 0xf0;
+    truncated[1] = 0x41;
+    truncated[199] = 0xf7;
+    assert.throws(() => parsePatchFile(truncated, DEFAULT_SYX, 'bad.syx'));
+
+    const foreign = new Uint8Array(1333);
+    foreign[0] = 0xf0;
+    foreign[1] = 0x41;
+    foreign[5] = 0x60; // not GR-55 (0x53)
+    foreign[1332] = 0xf7;
+    assert.throws(() => parsePatchFile(foreign, DEFAULT_SYX, 'other-roland.syx'));
+
+    const sys = serializeSystemToSyx(createDefaultSystemState());
+    const badSys = new Uint8Array(sys);
+    // Corrupt checksum of first System frame (after 15-byte patch change header)
+    let end = 16;
+    while (end < badSys.length && badSys[end] !== 0xf7) end++;
+    badSys[end - 1] = (badSys[end - 1] + 1) & 0x7f;
+    // With bad checksum on a single frame, remaining frames parse; corrupt all frames -> must throw
+    let pos = 0;
+    while (pos < badSys.length) {
+      if (badSys[pos] === 0xf0) {
+        let e = pos + 1;
+        while (e < badSys.length && badSys[e] !== 0xf7) e++;
+        badSys[e - 1] = (badSys[e - 1] + 1) & 0x7f;
+        pos = e + 1;
+      } else {
+        pos++;
+      }
+    }
+    assert.throws(() => parseSystemSyx(badSys));
+  });
+
+  it('returns { ok: false } when writing offline, on frame send failure, or disconnecting mid-write, and skips non-GR-55 auto-connect', async () => {
+    const midi = new GR55WebMidi();
+    const offlineRes = await midi.writePatchToUserSlotAsync(DEFAULT_SYX, 0);
+    assert.equal(offlineRes.ok, false);
+
+    const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+    try {
+      // Non-GR-55 port must NOT auto-connect without explicit preferredOutputId
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          requestMIDIAccess: async () => ({
+            inputs: new Map([['in-x', { id: 'in-x', name: 'Other Synth', state: 'connected', onmidimessage: null }]]),
+            outputs: new Map([['out-x', { id: 'out-x', name: 'Other Synth', state: 'connected', send() {} }]]),
+            onstatechange: null,
+          }),
+        },
+      });
+      const autoRes = await midi.connect();
+      assert.equal(autoRes.connected, false);
+
+      // Frame send failure must abort before Flash Commit
+      let sentCount = 0;
+      let commitSent = false;
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          requestMIDIAccess: async () => ({
+            inputs: new Map(),
+            outputs: new Map([
+              [
+                'out-1',
+                {
+                  id: 'out-1',
+                  name: 'GR-55',
+                  state: 'connected',
+                  send(d: Uint8Array) {
+                    if (d[7] === 0x0f && d[10] === 0x01) commitSent = true;
+                    sentCount++;
+                    if (sentCount === 4) throw new Error('USB write error');
+                  },
+                },
+              ],
+            ]),
+            onstatechange: null,
+          }),
+        },
+      });
+      await midi.connect();
+      const failRes = await midi.writePatchToUserSlotAsync(DEFAULT_SYX, 0);
+      assert.equal(failRes.ok, false);
+      assert.equal(commitSent, false);
+    } finally {
+      midi.disconnect();
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: prevNavigator,
+      });
+    }
+  });
+});
+
+describe('Phase 5: Safety Snapshots & incremental Undo/Redo diff frames', () => {
+  it('clones rawSyx bytes and caps rolling Safety Snapshots at 30 entries', () => {
+    let list: SafetySnapshotEntry[] = [];
+    const source = new Uint8Array(DEFAULT_SYX);
+    for (let i = 0; i < MAX_SAFETY_SNAPSHOTS + 5; i++) {
+      writeSyxByte(source, 0x07, 0x02, i & 0x7f);
+      list = prependSafetySnapshot(list, {
+        userIndex: i % 297,
+        bankLabel: `U01-${(i % 3) + 1}`,
+        previousName: `Patch ${i}`,
+        overwrittenBy: `New ${i}`,
+        reason: i % 2 === 0 ? 'write' : 'restore',
+        rawSyx: source,
+      });
+    }
+    assert.equal(list.length, MAX_SAFETY_SNAPSHOTS);
+    // Latest entry is first
+    assert.equal(list[0].previousName, `Patch ${MAX_SAFETY_SNAPSHOTS + 4}`);
+    // Mutating source buffer after capture must NOT mutate stored snapshot
+    const capturedGain = readSyxByte(list[0].rawSyx, 0x07, 0x02);
+    writeSyxByte(source, 0x07, 0x02, 123);
+    assert.equal(readSyxByte(list[0].rawSyx, 0x07, 0x02), capturedGain);
+  });
+
+  it('extracts minimal contiguous byte slices for incremental Undo/Redo MIDI send', () => {
+    // Identical buffers -> 0 frames
+    assert.deepEqual(extractChangedBlockFrames(DEFAULT_SYX, DEFAULT_SYX), []);
+
+    // Single 1-byte knob change (AMP Gain at 07:02) -> exactly 1 single-byte frame
+    const oneByte = new Uint8Array(DEFAULT_SYX);
+    writeSyxByte(oneByte, 0x07, 0x02, 88);
+    const f1 = extractChangedBlockFrames(DEFAULT_SYX, oneByte);
+    assert.equal(f1.length, 1);
+    assert.deepEqual(f1[0], [0x07, 0x02, [88]]);
+
+    // Two different blocks changed (AMP Gain + Delay Level at 06:0B) -> 2 frames
+    const twoBlocks = new Uint8Array(oneByte);
+    writeSyxByte(twoBlocks, 0x06, 0x0b, 64);
+    const f2 = extractChangedBlockFrames(DEFAULT_SYX, twoBlocks);
+    assert.equal(f2.length, 2);
+    assert.deepEqual(f2[0], [0x06, 0x0b, [64]]);
+    assert.deepEqual(f2[1], [0x07, 0x02, [88]]);
+  });
+
+  it('suppresses self-emitted 0xC0 Program Change echoes during and right after Flash commit', async () => {
+    const midi = new GR55WebMidi();
+    let externalChanges = 0;
+    const input = {
+      id: 'in-1',
+      name: 'GR-55',
+      state: 'connected',
+      onmidimessage: null as ((e: { data: Uint8Array }) => void) | null,
+    };
+    const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        requestMIDIAccess: async () => ({
+          inputs: new Map([[input.id, input]]),
+          outputs: new Map([['out-1', { id: 'out-1', name: 'GR-55', state: 'connected', send() {} }]]),
+          onstatechange: null,
+        }),
+      },
+    });
+    midi.setCallbacks({
+      onExternalPatchChange: () => {
+        externalChanges++;
+      },
+    });
+    try {
+      await midi.connect();
+      midi.selectUserPatch(21, true);
+      // Immediate PC echo from GR-55 must be ignored
+      input.onmidimessage?.({ data: new Uint8Array([0xc0, 21]) });
+      await new Promise((r) => setTimeout(r, 280));
+      assert.equal(externalChanges, 0);
+    } finally {
+      midi.disconnect();
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: prevNavigator,
+      });
+    }
+  });
+
+  it('retargets User slot SysEx buffers back to temp buffer (18 00) with valid checksums', () => {
+    const userTargeted = retargetSyxToUserSlot(DEFAULT_SYX, 21);
+    assert.equal(userTargeted[7], 0x20);
+    assert.equal(userTargeted[8], 21);
+
+    const tempTargeted = retargetSyxToTempBuffer(userTargeted);
+    assert.equal(tempTargeted[7], 0x18);
+    assert.equal(tempTargeted[8], 0x00);
+    let i = 0;
+    while (i < tempTargeted.length) {
+      if (tempTargeted[i] === 0xf0) {
+        let end = i + 1;
+        while (end < tempTargeted.length && tempTargeted[end] !== 0xf7) end++;
+        const payload = tempTargeted.subarray(i + 7, end - 1);
+        assert.equal(tempTargeted[end - 1], calculateRolandChecksum(payload));
+        i = end + 1;
+      } else {
+        i++;
+      }
+    }
   });
 });

@@ -76,20 +76,21 @@ Editor Web & Desktop moderno para o **Roland GR-55 Guitar Synthesizer**.
 
 ---
 
-## Fase 6 — Quick Wins de UX, `Settings`, Workspace & Produtividade Imediata
+## Fase 6 — Quick Wins de UX, `Settings`, Workspace & Produtividade Imediata (Concluída)
 *Objetivo: entregas rápidas de alto impacto prático reaproveitando engines já prontas no código.*
 
-- [ ] **Polimento do `HeaderBar` & `BottomBar`:** reduzir a largura do display do patch atual (compatível com o limite de 16 caracteres), renomear `AUTO` → `AUTO SYNC`, destacar o botão `? Help & Links` no topo (incluindo GitHub do projeto e documentação) e identificar claramente o medidor da `BottomBar` como `PATCH LVL`
-- [ ] **Modal de `Settings` & Workspace:** temas visuais (*Dark / High-Contrast / Light*), preferências do usuário (Auto-Sync padrão, `Verify Flash after Write` padrão, comportamento de clique na sidebar) e botões de **Export / Import Workspace** (`.json` com `My Library`, `Block Presets`, `Notes` e `★ Favoritos`) + limpeza de cache local
-- [ ] **MIDI Monitor / Debug Drawer:** abrir histórico ao vivo de mensagens `TX/RX` SysEx (com filtro e botão copiar) ao clicar na linha `TX: F0 41 10…` do rodapé
-- [ ] **Modal Expandido nos módulos do Editor:** botão para abrir módulos densos (`PCM 1/2`, `EQ`, `Assigns 1–8`, etc.) em modal amplo com mais espaço e menos scroll
-- [ ] **Importar bloco direto de qualquer patch (*Cherry-Pick*):** opção no menu de contexto (`Community`, `My Library` ou `User`) para copiar apenas um módulo (`AMP`, `MOD`, `MFX`, `PCM 1`, `EQ`, etc.) direto para o patch atual sem sobrescrever o restante
+- [x] **Polimento do `HeaderBar`, `AboutModal` & `BottomBar`:** display do patch mais compacto (`250–270px`), controle unificado `[↻ SYNC | AUTO]`, botões `Settings` e `? Help` no topo, links atualizados no `AboutModal` (GitHub + créditos SourceForge de `GR-55FloorBoard`, `gumtown`, `GT-8 FxFloorBoard` e `Uco Mesdag`), remoção do VU estático no rodapé e proteção `beforeunload` ao sair com alterações não salvas
+- [x] **Modal de `Settings` & Workspace:** modo de clique na sidebar (*Double / Single*), modo padrão de módulo (*Inline / Expanded Modal*), Auto-Sync default + intervalo (`3s / 5s / 10s`), `Verify Flash after Write` padrão, **Export / Import Workspace** (`.json` *Merge/Replace*), limpeza de cache local e toggle `Enable MIDI Monitor (Advanced)`
+- [x] **MIDI Monitor / Debug Drawer:** histórico ao vivo de mensagens `TX/RX/INFO` SysEx (ring buffer 200 entradas, filtros, pausa, busca e botão copiar) clicando na barra de status do rodapé quando habilitado nas `Settings`
+- [x] **Modal Expandido nos módulos do Editor:** botão `Maximize / Minimize` no cabeçalho do `ParameterEditor` (e abertura direta em modal se configurado nas `Settings`)
+- [x] **Importar bloco direto de qualquer patch (*Cherry-Pick*):** submenu lateral `Import Block ▸` no menu de contexto (`Sidebar`, `Patch Manager` e `Community`) para puxar qualquer um dos 10 blocos (incl. `PCM 1 → 2` e `PCM 2 → 1`) direto para o patch atual
 
 ---
 
 ## Fase 7 — Layout Responsivo & Adaptação de Telas
 *Objetivo: manter a interface confortável e sem quebras desde notebooks compactos (1280×720 / 1366×768) e tablets até monitores ultrawide.*
 
+- [ ] **Escala da interface (`Normal` / `Large`):** opção nas `Settings` para aumentar textos e controles em telas distantes (uso com a guitarra no colo)
 - [ ] **Sidebar retrátil / fixável (`Pin / Collapse`):** botão para esconder ou fixar a `Patch Library` lateral (e modo drawer sobreposto em telas estreitas), liberando largura útil para o `Patch Editor` e o `Patch Manager`
 - [ ] **Cadeia de Sinais (`SignalChain`) recolhível (`Fold`) / compacta:** botão no card de estrutura para recolher o diagrama para uma barra resumida de 1 linha (ou ocultar totalmente), liberando altura vertical para os editores de parâmetros em notebooks
 - [ ] **Seletor de abas adaptativo (dropdown compacto):** em janelas estreitas, colapsar os grupos de abas (`Edit / Master / Pedal / GK / Assigns`, `Setup & Audio / Pedal / MIDI / GK Sets`, `User / Library / Presets` e `My Library / Community`) em um botão único mostrando a aba ativa com seta para baixo (`▾`) estilo dropdown

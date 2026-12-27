@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FolderOpen,
   Search,
-  Upload,
   X,
 } from 'lucide-react';
 import { GR55Patch } from '../core/patchModel';
+import { PresettableBlockId } from '../core/blockPresets';
 import { StudioSelect } from './StudioSelect';
 import { PatchContextMenu } from './PatchContextMenu';
 
@@ -22,17 +22,23 @@ interface PatchSidebarProps {
   activePatchId: string;
   isDirty: boolean;
   copiedPatchName: string | null;
+  singleClickLoad?: boolean;
   onSelectPatch: (patch: GR55Patch) => void;
   onOpenInEditor: (patch: GR55Patch) => void;
   onCopyPatch: (patch: GR55Patch) => void;
   onPastePatch: (patch: GR55Patch) => void;
+  onImportBlockFromPatch?: (
+    patch: GR55Patch,
+    sourceBlock: PresettableBlockId,
+    targetBlock: PresettableBlockId
+  ) => void;
   onSaveToManager: (patch: GR55Patch) => void;
+  onExportG5l: (patch: GR55Patch) => void;
   onExportPatch: (patch: GR55Patch) => void;
-  onImportFile: (file: File) => void;
   onOpenWriteModal: () => void;
 }
 
-export const PatchSidebar: React.FC<PatchSidebarProps> = ({
+export const PatchSidebar: React.FC<PatchSidebarProps> = React.memo(({
   bank,
   onBankChange,
   userPatches,
@@ -43,13 +49,15 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
   activePatchId,
   isDirty,
   copiedPatchName,
+  singleClickLoad = false,
   onSelectPatch,
   onOpenInEditor,
   onCopyPatch,
   onPastePatch,
+  onImportBlockFromPatch,
   onSaveToManager,
+  onExportG5l,
   onExportPatch,
-  onImportFile,
   onOpenWriteModal,
 }) => {
   const [query, setQuery] = useState('');
@@ -58,7 +66,6 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
     null
   );
   const listRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setFocusedId(activePatchId);
@@ -100,27 +107,6 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
           <div className="text-[11px] font-bold uppercase tracking-widest text-slate-300">
             Patch Library
           </div>
-          {bank === 'imported' && (
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[10px] font-bold uppercase tracking-wider text-cyan-300 cursor-pointer"
-              title="Import .g5l or .syx file directly"
-            >
-              <Upload className="w-3 h-3" />
-              Import
-            </button>
-          )}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".g5l,.syx,.mid"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) onImportFile(f);
-              e.target.value = '';
-            }}
-          />
         </div>
 
         {/* Sleek Bank Dropdown (supports mouse wheel!) */}
@@ -206,8 +192,11 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
                 onClick={() => {
                   setFocusedId(p.id);
                   listRef.current?.focus({ preventScroll: true });
+                  if (singleClickLoad) onSelectPatch(p);
                 }}
-                onDoubleClick={() => onSelectPatch(p)}
+                onDoubleClick={() => {
+                  if (!singleClickLoad) onSelectPatch(p);
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   window.dispatchEvent(new Event('gr55:close-context-menus'));
@@ -258,14 +247,16 @@ export const PatchSidebar: React.FC<PatchSidebarProps> = ({
           onOpenEditor={onOpenInEditor}
           onCopy={onCopyPatch}
           onPaste={onPastePatch}
+          onImportBlock={onImportBlockFromPatch}
           onWrite={(patch) => {
             if (patch.id !== activePatchId) onSelectPatch(patch);
             onOpenWriteModal();
           }}
           onSaveToManager={onSaveToManager}
+          onExportG5l={onExportG5l}
           onExportSyx={onExportPatch}
         />
       )}
     </aside>
   );
-};
+});

@@ -520,7 +520,7 @@ export function parseSystemSyx(bytes: Uint8Array): {
       let end = i + 1;
       while (end < bytes.length && bytes[end] !== 0xf7) end++;
       if (end < bytes.length) {
-        const dt1 = parseIncomingDt1(bytes.subarray(i, end + 1), false);
+        const dt1 = parseIncomingDt1(bytes.subarray(i, end + 1), true);
         if (dt1 && dt1.addr0 === 0x02 && dt1.addr1 === 0x00) {
           const dataCopy = new Uint8Array(dt1.data);
           frames.push({ lsb: dt1.lsb, offset: dt1.offset, data: dataCopy });

@@ -3,12 +3,14 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Guitar,
+  HelpCircle,
   RefreshCw,
+  Settings,
   Usb,
 } from 'lucide-react';
 import { GR55Patch } from '../core/patchModel';
 import { MidiConnectionState } from '../core/webMidi';
+import { AppLogo } from './AppLogo';
 
 interface HeaderBarProps {
   patch: GR55Patch;
@@ -23,6 +25,8 @@ interface HeaderBarProps {
   onPrevPatch: () => void;
   onNextPatch: () => void;
   onRenamePatch: (name: string) => void;
+  onOpenSettings: () => void;
+  onOpenAbout: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -38,19 +42,28 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onPrevPatch,
   onNextPatch,
   onRenamePatch,
+  onOpenSettings,
+  onOpenAbout,
 }) => {
   return (
     <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 h-14 bg-[#141821] border-b border-[#283040] shrink-0">
-      {/* Left: Brand + USB-MIDI + Sync + Auto Sync */}
-      <div className="flex items-center gap-2 min-w-0 justify-self-start">
-        <div className="flex items-center gap-2 shrink-0 pr-2 border-r border-[#283040]">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center shadow-lg shadow-orange-500/20">
-            <Guitar className="w-4.5 h-4.5 text-white" />
-          </div>
-          <div className="leading-tight">
-            <div className="text-sm font-bold tracking-tight text-white">GR-55</div>
-            <div className="text-[10px] font-medium text-orange-400 tracking-wider uppercase">
-              Studio
+      {/* Left: Brand + USB-MIDI + Sync | Auto */}
+      <div className="flex items-center gap-2.5 min-w-0 justify-self-start">
+        <div className="flex items-center gap-2 shrink-0 pr-3 border-r border-[#283040]">
+          <AppLogo className="w-[42px] h-[42px] shrink-0" />
+          <div className="inline-flex flex-col items-center justify-center gap-[4.5px] -translate-y-[0.5px]">
+            <div className="text-[19px] font-extrabold leading-[0.88] tracking-tight text-white text-center">
+              GR-55
+            </div>
+            <div
+              className="flex w-full justify-between text-[10.5px] font-semibold leading-[0.9] text-orange-400 uppercase"
+              aria-label="Studio"
+            >
+              {['S', 'T', 'U', 'D', 'I', 'O'].map((ch, idx) => (
+                <span key={idx} aria-hidden="true">
+                  {ch}
+                </span>
+              ))}
             </div>
           </div>
         </div>
@@ -93,35 +106,37 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </div>
 
         {midiState.connected && (
-          <>
+          <div className="flex items-center bg-[#0d1016] border border-[#2d374a] rounded-full p-0.5 shrink-0">
             <button
+              type="button"
               onClick={onSyncFromGr55}
               disabled={midiState.syncing}
-              className="flex items-center justify-center gap-1 w-[88px] px-2 py-1 rounded-full text-[11px] font-semibold bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-60 cursor-pointer shrink-0"
+              className="flex items-center justify-center gap-1 w-[82px] px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider text-cyan-300 hover:bg-cyan-500/15 disabled:opacity-60 cursor-pointer transition"
               title="Read current patch from GR-55 temporary buffer"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${midiState.syncing ? 'animate-spin' : ''}`} />
               <span>{midiState.syncing ? 'SYNCING' : 'SYNC'}</span>
             </button>
-
+            <span className="w-px h-3.5 bg-[#283040] shrink-0" />
             <button
+              type="button"
               onClick={onToggleAutoSync}
-              className={`px-2 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border transition cursor-pointer ${
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider transition cursor-pointer ${
                 autoSync
-                  ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
-                  : 'bg-[#0d1016] border-[#2d374a] text-slate-500 hover:text-slate-300'
+                  ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
+                  : 'text-slate-500 hover:text-slate-300 border border-transparent'
               }`}
-              title="Poll GR-55 every 5 seconds (paused while editing locally)"
+              title="Toggle automatic periodic patch sync from GR-55"
             >
               AUTO
             </button>
-          </>
+          </div>
         )}
       </div>
 
       {/* Center: Patch Navigator */}
       <div
-        className={`flex items-center gap-1 bg-[#0d1016] border rounded-lg px-1.5 py-1 w-[320px] sm:w-[360px] justify-self-center transition ${
+        className={`flex items-center gap-1 bg-[#0d1016] border rounded-lg px-1.5 py-1 w-[250px] sm:w-[270px] justify-self-center transition ${
           isDirty ? 'border-amber-500/50' : 'border-[#283040]'
         }`}
       >
@@ -191,7 +206,24 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <ChevronRight className="w-4 h-4" />
         </button>
       </div>
-      <div />
+      <div className="justify-self-end flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="p-1.5 rounded-lg bg-[#0d1016] border border-[#283040] text-slate-400 hover:text-white hover:border-slate-500 transition cursor-pointer"
+          title="Settings & Workspace"
+        >
+          <Settings className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenAbout}
+          className="p-1.5 rounded-lg bg-[#0d1016] border border-[#283040] text-slate-400 hover:text-cyan-300 hover:border-cyan-500/40 transition cursor-pointer"
+          title="Help, Shortcuts & Links"
+        >
+          <HelpCircle className="w-4 h-4" />
+        </button>
+      </div>
     </header>
   );
 };

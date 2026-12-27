@@ -7,13 +7,13 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  HardDriveDownload,
   Loader2,
   Play,
   Square,
   Star,
 } from 'lucide-react';
 import { CommunityPatchEntry } from '../core/communityLibrary';
+import { PresettableBlockId } from '../core/blockPresets';
 import {
   compilePatchFilter,
   FilterChip,
@@ -35,6 +35,8 @@ interface CommunityLibraryPanelProps {
   query: string;
   onQueryChange: (q: string) => void;
   favorites: Set<string>;
+  selectedIds: string[];
+  onChangeSelectedIds: React.Dispatch<React.SetStateAction<string[]>>;
   onToggleFavorite: (favKey: string) => void;
   onRetryLoad: () => void;
   onAudition: (entry: CommunityPatchEntry) => void;
@@ -42,9 +44,13 @@ interface CommunityLibraryPanelProps {
   onCopyCommunity: (entry: CommunityPatchEntry) => void;
   onWriteCommunity: (entry: CommunityPatchEntry) => void;
   onSaveOneToLibrary: (entry: CommunityPatchEntry) => void;
+  onExportOneG5l: (entry: CommunityPatchEntry) => void;
   onExportOneSyx: (entry: CommunityPatchEntry) => void;
-  onPromoteSelected: (entries: CommunityPatchEntry[]) => void;
-  onExportSelectedG5l: (entries: CommunityPatchEntry[]) => void;
+  onImportBlockFromCommunity?: (
+    entry: CommunityPatchEntry,
+    sourceBlock: PresettableBlockId,
+    targetBlock: PresettableBlockId
+  ) => void;
 }
 
 const PAGE_SIZE_OPTIONS = [50, 100, 250, 500] as const;
@@ -58,6 +64,8 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
   query,
   onQueryChange,
   favorites,
+  selectedIds,
+  onChangeSelectedIds: setSelectedIds,
   onToggleFavorite,
   onRetryLoad,
   onAudition,
@@ -65,15 +73,14 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
   onCopyCommunity,
   onWriteCommunity,
   onSaveOneToLibrary,
+  onExportOneG5l,
   onExportOneSyx,
-  onPromoteSelected,
-  onExportSelectedG5l,
+  onImportBlockFromCommunity,
 }) => {
   const [chips, setChips] = useState<FilterChip[]>([]);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>('slot');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [onlySelected, setOnlySelected] = useState(false);
   const [pageSize, setPageSize] = useState<number>(100);
   const [page, setPage] = useState(0);
@@ -161,11 +168,6 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages - 1);
   const pageItems = filtered.slice(safePage * pageSize, (safePage + 1) * pageSize);
-
-  const selectedEntries = useMemo(
-    () => entries.filter((e) => selectedSet.has(e.id)),
-    [entries, selectedSet]
-  );
 
   const toggleSelect = (id: string, pageIdx: number, shiftKey: boolean) => {
     const absIdx = safePage * pageSize + pageIdx;
@@ -283,27 +285,6 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
             <span className="text-[10px] text-slate-500 hidden sm:inline">
               Right-click for actions &middot; Double-click to preview
             </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={selectedEntries.length === 0}
-              onClick={() => onPromoteSelected(selectedEntries)}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[10px] font-bold uppercase text-cyan-200 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              Add to My Library ({selectedEntries.length})
-            </button>
-            <button
-              type="button"
-              disabled={selectedEntries.length === 0}
-              onClick={() => onExportSelectedG5l(selectedEntries)}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold uppercase text-orange-300 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-            >
-              <HardDriveDownload className="w-3.5 h-3.5" />
-              Export .g5l ({selectedEntries.length})
-            </button>
           </div>
         </div>
       </div>
@@ -512,8 +493,10 @@ export const CommunityLibraryPanel: React.FC<CommunityLibraryPanelProps> = ({
           onOpenEditor={onEditInStudio}
           onCopy={onCopyCommunity}
           onPaste={() => {}}
+          onImportBlock={onImportBlockFromCommunity}
           onWrite={onWriteCommunity}
           onSaveToManager={onSaveOneToLibrary}
+          onExportG5l={onExportOneG5l}
           onExportSyx={onExportOneSyx}
         />
       )}

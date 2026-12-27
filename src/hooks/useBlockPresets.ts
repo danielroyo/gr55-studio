@@ -17,6 +17,24 @@ interface BlockClipboard {
   slices: number[][];
 }
 
+function areSlicesEqual(a: number[][], b: number[][]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].length !== b[i].length) return false;
+    for (let j = 0; j < a[i].length; j++) {
+      if (a[i][j] !== b[i][j]) return false;
+    }
+  }
+  return true;
+}
+
+export interface BlockPresetMergeSummary {
+  added: number;
+  replaced: number;
+  identicalSkipped: number;
+  skipped: number;
+}
+
 /**
  * Manages User Block Presets (localStorage) and in-memory block copy/paste clipboard.
  */
@@ -104,30 +122,61 @@ export function useBlockPresets() {
     setPresets((prev) => prev.filter((p) => p.id !== id));
   }, []);
 
+  const replaceAllPresets = useCallback((nextPresets: SavedBlockPreset[]) => {
+    setPresets(nextPresets);
+  }, []);
+
+  const mergePresets = useCallback(
+    (
+      incoming: SavedBlockPreset[],
+      conflictStrategy: 'skip' | 'replace' = 'replace'
+    ): BlockPresetMergeSummary => {
+      if (incoming.length === 0) {
+        return { added: 0, replaced: 0, identicalSkipped: 0, skipped: 0 };
+      }
+      const next = [...presets];
+      let added = 0;
+      let replaced = 0;
+      let identicalSkipped = 0;
+      let skipped = 0;
+
+      for (const item of incoming) {
+        const idx = next.findIndex(
+          (p) => p.group === item.group && p.name.toLowerCase() === item.name.toLowerCase()
+        );
+        if (idx >= 0) {
+          if (areSlicesEqual(next[idx].slices, item.slices)) {
+            identicalSkipped++;
+          } else if (conflictStrategy === 'skip') {
+            skipped++;
+          } else {
+            next[idx] = { ...next[idx], name: item.name, slices: item.slices };
+            replaced++;
+          }
+        } else {
+          next.push({
+            ...item,
+            id: `bp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          });
+          added++;
+        }
+      }
+
+      if (added > 0 || replaced > 0) {
+        setPresets(next);
+      }
+      return { added, replaced, identicalSkipped, skipped };
+    },
+    [presets]
+  );
+
   const importPresetsJson = useCallback(
     (jsonText: string): number => {
       const incoming = parseBlockPresetsJson(jsonText);
-      if (incoming.length === 0) return 0;
-      setPresets((prev) => {
-        const next = [...prev];
-        for (const item of incoming) {
-          const idx = next.findIndex(
-            (p) => p.group === item.group && p.name.toLowerCase() === item.name.toLowerCase()
-          );
-          if (idx >= 0) {
-            next[idx] = { ...next[idx], name: item.name, slices: item.slices };
-          } else {
-            next.push({
-              ...item,
-              id: `bp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            });
-          }
-        }
-        return next;
-      });
-      return incoming.length;
+      const res = mergePresets(incoming, 'replace');
+      return res.added + res.replaced;
     },
-    []
+    [mergePresets]
   );
 
   return {
@@ -141,6 +190,8 @@ export function useBlockPresets() {
     savePreset,
     renamePreset,
     deletePreset,
+    replaceAllPresets,
+    mergePresets,
     importPresetsJson,
   };
 }

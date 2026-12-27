@@ -11,6 +11,7 @@ interface WritePatchModalProps {
   connected: boolean;
   savedRawSyx?: Uint8Array | null;
   defaultTargetIndex?: number;
+  verifyDefault?: boolean;
   onConfirmWrite: (targetUserIndex: number, newName: string, verifyAfterWrite?: boolean) => void;
   onClose: () => void;
 }
@@ -21,12 +22,13 @@ export const WritePatchModal: React.FC<WritePatchModalProps> = ({
   connected,
   savedRawSyx = null,
   defaultTargetIndex,
+  verifyDefault = true,
   onConfirmWrite,
   onClose,
 }) => {
   const [targetIdx, setTargetIdx] = useState<number>(patch.userIndex ?? defaultTargetIndex ?? 0);
   const [name, setName] = useState<string>(patch.name);
-  const [verifyAfterWrite, setVerifyAfterWrite] = useState<boolean>(true);
+  const [verifyAfterWrite, setVerifyAfterWrite] = useState<boolean>(verifyDefault);
 
   const { diffSummary, diffHeader } = useMemo(() => {
     if (!patch.rawSyx || patch.rawSyx.length < 1333) {

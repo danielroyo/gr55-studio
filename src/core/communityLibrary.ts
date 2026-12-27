@@ -91,7 +91,8 @@ export function materializeCommunityPatch(
 export async function fetchCommunityLibrary(
   defaultSyx: Uint8Array
 ): Promise<CommunityLibraryData> {
-  const res = await fetch('/community-patches.bin.gz');
+  const base = import.meta.env?.BASE_URL ?? '/';
+  const res = await fetch(`${base}community-patches.bin.gz`);
   if (!res.ok) {
     throw new Error(`Failed to load community patches (HTTP ${res.status}).`);
   }

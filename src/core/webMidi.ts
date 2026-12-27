@@ -16,10 +16,34 @@ import {
   parseCurrentPatchReply,
   parseIncomingDt1,
   parseIncomingNameReply,
+  retargetSyxToTempBuffer,
   retargetSyxToUserSlot,
 } from './sysex';
 import { SYSTEM_BLOCK_SIZES } from './systemModel';
-import { writeSyxByte } from './patchModel';
+import { SYX_BLOCK_BASES, syxByteIndex, writeSyxByte } from './patchModel';
+
+export interface MidiWriteResult {
+  ok: boolean;
+  error?: string;
+}
+
+const TOTAL_PATCH_DATA_BYTES = SYX_BLOCK_BASES.reduce((sum, blk) => sum + blk.length, 0);
+
+function markCoverage(coverage: Uint8Array, lsb: number, offset: number, length: number): number {
+  let added = 0;
+  for (let i = 0; i < length; i++) {
+    const idx = syxByteIndex(lsb, offset + i);
+    if (idx !== null && idx < coverage.length && coverage[idx] === 0) {
+      coverage[idx] = 1;
+      added++;
+    }
+  }
+  return added;
+}
+
+function isCoverageComplete(receivedDataBytes: number): boolean {
+  return receivedDataBytes >= TOTAL_PATCH_DATA_BYTES;
+}
 
 export interface MidiPortInfo {
   id: string;
@@ -36,6 +60,7 @@ export interface MidiConnectionState {
   availableInputs: MidiPortInfo[];
   availableOutputs: MidiPortInfo[];
   syncing: boolean;
+  writing: boolean;
   scanningNames: boolean;
   scanProgress: number; // 0..100
   error: string | null;
@@ -52,10 +77,22 @@ export interface MidiCallbacks {
   onExternalPatchChange?: (programNumber: number) => void;
 }
 
+export interface MidiLogEntry {
+  id: number;
+  timestamp: string;
+  dir: 'TX' | 'RX' | 'INFO';
+  summary: string;
+  hex: string;
+  byteCount: number;
+}
+
 export interface MidiTransport {
   setCallbacks(cb: MidiCallbacks): void;
   subscribe(cb: MidiCallbacks): () => void;
   subscribeLog(listener: (log: string | null) => void): () => void;
+  getLogHistory(): MidiLogEntry[];
+  subscribeLogEntries(listener: (entries: MidiLogEntry[]) => void): () => void;
+  clearLogHistory(): void;
   setTemplateSyx(buf: Uint8Array): void;
   isSupported(): boolean;
   getState(): MidiConnectionState;
@@ -70,12 +107,19 @@ export interface MidiTransport {
   scanUserPatchNames(totalCount?: number): void;
   requestCurrentPatchSlot(): void;
   requestCurrentPatch(silent?: boolean): void;
-  selectUserPatch(userPatchIndex: number): void;
+  selectUserPatch(userPatchIndex: number, silentSync?: boolean): void;
   selectPresetPatch(presetGlobalIndex: number): void;
+  auditionPatchOnUserSlot(userIndex: number, syxBuffer: Uint8Array): void;
   readUserPatchFull(userIndex: number, retry?: boolean): Promise<Uint8Array | null>;
-  writePatchToUserSlotAsync(syxBuffer: Uint8Array, userIndex: number): Promise<void>;
+  writePatchToUserSlotAsync(
+    syxBuffer: Uint8Array,
+    userIndex: number,
+    options?: { reselect?: boolean }
+  ): Promise<MidiWriteResult>;
   writePatchToUserSlot(syxBuffer: Uint8Array, userIndex: number): void;
+  sendRawSyxPacedAsync(syxBuffer: Uint8Array, intervalMs?: number): Promise<MidiWriteResult>;
   sendRawSyxPaced(syxBuffer: Uint8Array, intervalMs?: number, onComplete?: () => void): void;
+  cancelPendingPacedSends(): void;
   sendParameter(lsb: number, offset: number, value: number): void;
   sendMultiByteParameter(lsb: number, offset: number, data: number[]): void;
   sendSystemParameter(lsb: number, offset: number, data: number[]): void;
@@ -96,6 +140,15 @@ interface CoalesceEntry {
 }
 
 const TX_COALESCE_WINDOW_MS = 16;
+const MAX_LOG_ENTRIES = 200;
+
+function formatLogTimestamp(): string {
+  const now = new Date();
+  const h = String(now.getHours()).padStart(2, '0');
+  const m = String(now.getMinutes()).padStart(2, '0');
+  const s = String(now.getSeconds()).padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
 
 export class GR55WebMidi implements MidiTransport {
   private access: MIDIAccess | null = null;
@@ -104,11 +157,17 @@ export class GR55WebMidi implements MidiTransport {
   private primaryCallbacks: MidiCallbacks = {};
   private subscribers = new Set<MidiCallbacks>();
   private logListeners = new Set<(log: string | null) => void>();
+  private logEntryListeners = new Set<(entries: MidiLogEntry[]) => void>();
+  private logHistory: MidiLogEntry[] = [];
+  private nextLogId = 1;
   private templateSyx: Uint8Array = new Uint8Array(1333);
 
   private syncing = false;
+  private writing = false;
   private syncSilent = false;
   private syncBuffer: Uint8Array | null = null;
+  private syncCoverage: Uint8Array | null = null;
+  private syncReceivedBytes = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private pcSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private scanTimer: ReturnType<typeof setInterval> | null = null;
@@ -116,12 +175,18 @@ export class GR55WebMidi implements MidiTransport {
   private extPcTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private txCoalesce = new Map<string, CoalesceEntry>();
+  private activePacedCancel: ((reason: string) => void) | null = null;
+  private activeWriteCancel: ((reason: string) => void) | null = null;
+  private suppressExternalPcUntil = 0;
 
   private bulkReadQueue: BulkReadRequest[] = [];
   private bulkReadState: {
+    userIndex: number;
     addr0: number;
     addr1: number;
     buffer: Uint8Array;
+    coverage: Uint8Array;
+    receivedBytes: number;
     receivedFrames: number;
     settleTimer: ReturnType<typeof setTimeout> | null;
     timeoutTimer: ReturnType<typeof setTimeout> | null;
@@ -149,6 +214,46 @@ export class GR55WebMidi implements MidiTransport {
     return () => {
       this.logListeners.delete(listener);
     };
+  }
+
+  public getLogHistory(): MidiLogEntry[] {
+    return this.logHistory.slice();
+  }
+
+  public subscribeLogEntries(listener: (entries: MidiLogEntry[]) => void): () => void {
+    this.logEntryListeners.add(listener);
+    listener(this.logHistory.slice());
+    return () => {
+      this.logEntryListeners.delete(listener);
+    };
+  }
+
+  public clearLogHistory(): void {
+    this.logHistory = [];
+    this.notifyLogEntries();
+  }
+
+  private notifyLogEntries(): void {
+    if (this.logEntryListeners.size === 0) return;
+    const snapshot = this.logHistory.slice();
+    for (const listener of this.logEntryListeners) {
+      listener(snapshot);
+    }
+  }
+
+  private pushLogEntry(dir: 'TX' | 'RX' | 'INFO', summary: string, hex: string, byteCount: number): void {
+    this.logHistory.push({
+      id: this.nextLogId++,
+      timestamp: formatLogTimestamp(),
+      dir,
+      summary,
+      hex,
+      byteCount,
+    });
+    if (this.logHistory.length > MAX_LOG_ENTRIES) {
+      this.logHistory.splice(0, this.logHistory.length - MAX_LOG_ENTRIES);
+    }
+    this.notifyLogEntries();
   }
 
   private scheduleTimer(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
@@ -221,6 +326,7 @@ export class GR55WebMidi implements MidiTransport {
       availableInputs: inputs,
       availableOutputs: outputs,
       syncing: this.syncing,
+      writing: this.writing,
       scanningNames: this.scanningNames,
       scanProgress: this.scanProgress,
       error: null,
@@ -269,7 +375,17 @@ export class GR55WebMidi implements MidiTransport {
   }
 
   private log(dir: 'TX' | 'RX', bytes: Uint8Array): void {
-    this.lastLog = `${dir}: ${formatHex(bytes, 14)}${bytes.length > 14 ? ' …' : ''}`;
+    const shortHex = `${formatHex(bytes, 14)}${bytes.length > 14 ? ' …' : ''}`;
+    this.lastLog = `${dir}: ${shortHex}`;
+    this.pushLogEntry(dir, this.lastLog, formatHex(bytes, 32) + (bytes.length > 32 ? ' …' : ''), bytes.length);
+    for (const listener of this.logListeners) {
+      listener(this.lastLog);
+    }
+  }
+
+  private recordInfoLog(summary: string): void {
+    this.lastLog = summary;
+    this.pushLogEntry('INFO', summary, '', 0);
     for (const listener of this.logListeners) {
       listener(this.lastLog);
     }
@@ -298,14 +414,23 @@ export class GR55WebMidi implements MidiTransport {
 
       this.input =
         (preferredInputId ? inputs.find((p) => p.id === preferredInputId) : undefined) ??
-        inputs.find((p) => p.name?.toUpperCase().includes('GR-55')) ??
-        inputs[0] ??
+        inputs.find((p) => /GR-?55/i.test(p.name || '')) ??
         null;
       this.output =
         (preferredOutputId ? outputs.find((p) => p.id === preferredOutputId) : undefined) ??
-        outputs.find((p) => p.name?.toUpperCase().includes('GR-55')) ??
-        outputs[0] ??
+        outputs.find((p) => /GR-?55/i.test(p.name || '')) ??
         null;
+
+      if (!this.output && !preferredOutputId && outputs.length > 0) {
+        this.access.onstatechange = this.handleStateChange;
+        const s: MidiConnectionState = {
+          ...this.getState(),
+          connected: false,
+          error: 'GR-55 port not auto-detected. Select your MIDI port manually.',
+        };
+        this.notifySubscribers('onStatusChange', s);
+        return s;
+      }
 
       if (this.input) {
         this.input.onmidimessage = this.handleIncomingMidi;
@@ -340,9 +465,23 @@ export class GR55WebMidi implements MidiTransport {
     }
   }
 
+  public cancelPendingPacedSends(): void {
+    if (this.activePacedCancel) {
+      const cancel = this.activePacedCancel;
+      this.activePacedCancel = null;
+      cancel('Paced MIDI transfer cancelled.');
+    }
+  }
+
   private cleanupConnection(clearAccessHandler: boolean): void {
     this.stopNameScan();
     this.stopGkSetScan();
+    this.cancelPendingPacedSends();
+    if (this.activeWriteCancel) {
+      const cancelWrite = this.activeWriteCancel;
+      this.activeWriteCancel = null;
+      cancelWrite('MIDI disconnected during write.');
+    }
     this.clearAllPendingTimers();
     this.clearCoalesceTimers();
 
@@ -378,7 +517,11 @@ export class GR55WebMidi implements MidiTransport {
     this.input = null;
     this.output = null;
     this.syncing = false;
+    this.writing = false;
+    this.suppressExternalPcUntil = 0;
     this.syncBuffer = null;
+    this.syncCoverage = null;
+    this.syncReceivedBytes = 0;
     this.emit();
   }
 
@@ -479,6 +622,10 @@ export class GR55WebMidi implements MidiTransport {
     if ((data[0] & 0xf0) === 0xc0 && data.length >= 2) {
       const pc = data[1];
       this.log('RX', data);
+      // Ignore Program Change echoes emitted by the GR-55 during PC-initiated writes or slot switches
+      if (this.writing || Date.now() < this.suppressExternalPcUntil) {
+        return;
+      }
       if (this.extPcTimer !== null) globalThis.clearTimeout(this.extPcTimer);
       this.extPcTimer = globalThis.setTimeout(() => {
         this.extPcTimer = null;
@@ -505,16 +652,28 @@ export class GR55WebMidi implements MidiTransport {
       for (let i = 0; i < dt1.data.length; i++) {
         writeSyxByte(br.buffer, dt1.lsb, dt1.offset + i, dt1.data[i]);
       }
+      br.receivedBytes += markCoverage(br.coverage, dt1.lsb, dt1.offset, dt1.data.length);
       br.receivedFrames++;
       if (br.settleTimer !== null) globalThis.clearTimeout(br.settleTimer);
-      // Fast resolve (35ms) once the final PCM2 block (lsb 0x31) arrives; otherwise 140ms settle
-      const delay = dt1.lsb === 0x31 ? 35 : 140;
-      br.settleTimer = globalThis.setTimeout(() => {
+      if (isCoverageComplete(br.receivedBytes)) {
         if (br.timeoutTimer !== null) globalThis.clearTimeout(br.timeoutTimer);
         this.bulkReadState = null;
+        const label = `U${String(Math.floor(br.userIndex / 3) + 1).padStart(2, '0')}-${(br.userIndex % 3) + 1}`;
+        this.recordInfoLog(`RX: Read User slot ${label} (${br.receivedBytes}B)`);
         br.resolve(fixPatchChecksums(br.buffer));
         this.pumpBulkReadQueue();
-      }, delay);
+        return;
+      }
+      br.settleTimer = globalThis.setTimeout(() => {
+        if (this.bulkReadState !== br) return;
+        if (br.timeoutTimer !== null) globalThis.clearTimeout(br.timeoutTimer);
+        this.bulkReadState = null;
+        this.recordInfoLog(
+          `RX: Incomplete patch read for slot ${br.userIndex} (${br.receivedBytes}/${TOTAL_PATCH_DATA_BYTES}B)`
+        );
+        br.resolve(null);
+        this.pumpBulkReadQueue();
+      }, 280);
       return;
     }
 
@@ -534,29 +693,44 @@ export class GR55WebMidi implements MidiTransport {
     // 4. Temporary patch buffer replies
     if (!dt1.isTemp) return;
 
-    if (this.syncing && this.syncBuffer) {
+    if (this.syncing && this.syncBuffer && this.syncCoverage) {
       for (let i = 0; i < dt1.data.length; i++) {
         writeSyxByte(this.syncBuffer, dt1.lsb, dt1.offset + i, dt1.data[i]);
       }
+      this.syncReceivedBytes += markCoverage(this.syncCoverage, dt1.lsb, dt1.offset, dt1.data.length);
       if (this.syncTimer !== null) {
         globalThis.clearTimeout(this.syncTimer);
       }
-      const settleMs = dt1.lsb === 0x31 ? 35 : 220;
-      this.syncTimer = globalThis.setTimeout(() => {
-        const completed = this.syncBuffer;
+      if (isCoverageComplete(this.syncReceivedBytes)) {
+        const completed = fixPatchChecksums(this.syncBuffer);
         const wasSilent = this.syncSilent;
         this.syncing = false;
         this.syncBuffer = null;
+        this.syncCoverage = null;
+        if (!wasSilent) {
+          this.recordInfoLog(`RX: Patch sync complete (${this.syncReceivedBytes}B)`);
+        }
+        this.syncReceivedBytes = 0;
+        this.syncTimer = null;
+        this.emit();
+        this.notifySubscribers('onPatchReceived', completed, wasSilent);
+        this.pumpBulkReadQueue();
+        return;
+      }
+      this.syncTimer = globalThis.setTimeout(() => {
+        const wasSilent = this.syncSilent;
+        const got = this.syncReceivedBytes;
+        this.syncing = false;
+        this.syncBuffer = null;
+        this.syncCoverage = null;
+        this.syncReceivedBytes = 0;
         this.syncTimer = null;
         if (!wasSilent) {
-          this.lastLog = 'RX: Patch sync complete';
+          this.recordInfoLog(`RX: Incomplete patch sync (${got}/${TOTAL_PATCH_DATA_BYTES}B)`);
         }
         this.emit();
-        if (completed) {
-          this.notifySubscribers('onPatchReceived', completed, wasSilent);
-        }
         this.pumpBulkReadQueue();
-      }, settleMs);
+      }, 320);
     } else {
       this.log('RX', data);
       this.notifySubscribers('onParameterReceived', dt1.lsb, dt1.offset, dt1.data);
@@ -573,10 +747,12 @@ export class GR55WebMidi implements MidiTransport {
   }
 
   public requestCurrentPatch(silent = false): void {
-    if (!this.output) return;
+    if (!this.output || this.writing) return;
     this.syncing = true;
     this.syncSilent = silent;
     this.syncBuffer = new Uint8Array(this.templateSyx);
+    this.syncCoverage = new Uint8Array(1333);
+    this.syncReceivedBytes = 0;
     const req = buildTempPatchRequest();
     try {
       this.output.send(req);
@@ -584,6 +760,8 @@ export class GR55WebMidi implements MidiTransport {
     } catch {
       this.syncing = false;
       this.syncBuffer = null;
+      this.syncCoverage = null;
+      this.syncReceivedBytes = 0;
       this.emit();
       return;
     }
@@ -595,6 +773,8 @@ export class GR55WebMidi implements MidiTransport {
       if (this.syncing) {
         this.syncing = false;
         this.syncBuffer = null;
+        this.syncCoverage = null;
+        this.syncReceivedBytes = 0;
         this.syncTimer = null;
         if (!silent) this.lastLog = 'RX: Sync timeout (check GR-55 USB-MIDI)';
         this.emit();
@@ -603,7 +783,7 @@ export class GR55WebMidi implements MidiTransport {
     }, 1800);
   }
 
-  private schedulePostPcSync(): void {
+  private schedulePostPcSync(silent = false): void {
     if (this.pcSyncTimer !== null) {
       globalThis.clearTimeout(this.pcSyncTimer);
     }
@@ -615,17 +795,18 @@ export class GR55WebMidi implements MidiTransport {
     this.syncBuffer = null;
     this.pcSyncTimer = globalThis.setTimeout(() => {
       this.pcSyncTimer = null;
-      this.requestCurrentPatch();
+      this.requestCurrentPatch(silent);
     }, 180);
   }
 
-  public selectUserPatch(userPatchIndex: number): void {
+  public selectUserPatch(userPatchIndex: number, silentSync = false): void {
     if (!this.output) return;
+    this.suppressExternalPcUntil = Date.now() + 900;
     const msg = buildPatchChangeMessage(userPatchIndex);
     try {
       this.output.send(msg);
       this.log('TX', msg);
-      this.schedulePostPcSync();
+      this.schedulePostPcSync(silentSync);
     } catch {
       // ignore
     }
@@ -633,14 +814,32 @@ export class GR55WebMidi implements MidiTransport {
 
   public selectPresetPatch(presetGlobalIndex: number): void {
     if (!this.output) return;
+    this.suppressExternalPcUntil = Date.now() + 900;
     const msg = buildPresetChangeMessage(presetGlobalIndex);
     try {
       this.output.send(msg);
       this.log('TX', msg);
-      this.schedulePostPcSync();
+      this.schedulePostPcSync(false);
     } catch {
       // ignore
     }
+  }
+
+  public auditionPatchOnUserSlot(userIndex: number, syxBuffer: Uint8Array): void {
+    if (!this.output) return;
+    this.suppressExternalPcUntil = Date.now() + 1200;
+    const tempSyx = retargetSyxToTempBuffer(syxBuffer);
+    const msg = buildPatchChangeMessage(userIndex);
+    try {
+      this.output.send(msg);
+      this.log('TX', msg);
+    } catch {
+      return;
+    }
+    this.scheduleTimer(() => {
+      if (!this.output) return;
+      this.sendRawSyxPaced(tempSyx, 12);
+    }, 180);
   }
 
   private pumpBulkReadQueue(): void {
@@ -664,27 +863,38 @@ export class GR55WebMidi implements MidiTransport {
     const addr0 = 0x20 + Math.floor(idx / 128);
     const addr1 = idx % 128;
     const buffer = new Uint8Array(this.templateSyx);
+    const coverage = new Uint8Array(1333);
 
     const timeoutTimer = globalThis.setTimeout(() => {
       if (this.bulkReadState?.timeoutTimer === timeoutTimer) {
-        const hadData = this.bulkReadState.receivedFrames > 0;
-        if (this.bulkReadState.settleTimer !== null) {
-          globalThis.clearTimeout(this.bulkReadState.settleTimer);
+        const br = this.bulkReadState;
+        const complete = isCoverageComplete(br.receivedBytes);
+        if (br.settleTimer !== null) {
+          globalThis.clearTimeout(br.settleTimer);
         }
         this.bulkReadState = null;
-        if (!hadData && req.retry && this.output) {
+        if (complete) {
+          req.resolve(fixPatchChecksums(buffer));
+          this.pumpBulkReadQueue();
+        } else if (br.receivedFrames === 0 && req.retry && this.output) {
           this.startBulkRead({ userIndex: req.userIndex, retry: false, resolve: req.resolve });
         } else {
-          req.resolve(hadData ? fixPatchChecksums(buffer) : null);
+          this.recordInfoLog(
+            `RX: Incomplete patch read timeout for slot ${req.userIndex} (${br.receivedBytes}/${TOTAL_PATCH_DATA_BYTES}B)`
+          );
+          req.resolve(null);
           this.pumpBulkReadQueue();
         }
       }
     }, 1600);
 
     this.bulkReadState = {
+      userIndex: idx,
       addr0,
       addr1,
       buffer,
+      coverage,
+      receivedBytes: 0,
       receivedFrames: 0,
       settleTimer: null,
       timeoutTimer,
@@ -714,53 +924,96 @@ export class GR55WebMidi implements MidiTransport {
     });
   }
 
-  public writePatchToUserSlotAsync(syxBuffer: Uint8Array, userIndex: number): Promise<void> {
-    if (!this.output) return Promise.resolve();
-    const targeted = retargetSyxToUserSlot(syxBuffer, userIndex);
-    return new Promise<void>((resolve) => {
-      this.sendRawSyxPaced(targeted, 30, () => {
-        try {
-          this.output?.send(GR55_FLASH_COMMIT_CMD);
-        } catch {
-          // ignore
-        }
-        this.scheduleTimer(resolve, 650);
-      });
-    });
-  }
-
-  public writePatchToUserSlot(syxBuffer: Uint8Array, userIndex: number): void {
-    if (!this.output) return;
-    const targeted = retargetSyxToUserSlot(syxBuffer, userIndex);
-    const label = `U${String(Math.floor(userIndex / 3) + 1).padStart(2, '0')}-${(userIndex % 3) + 1}`;
-    this.lastLog = `TX: Writing patch to ${label}…`;
+  public async writePatchToUserSlotAsync(
+    syxBuffer: Uint8Array,
+    userIndex: number,
+    options?: { reselect?: boolean }
+  ): Promise<MidiWriteResult> {
+    if (!this.output) {
+      return { ok: false, error: 'No MIDI output connected.' };
+    }
+    if (this.writing) {
+      return { ok: false, error: 'Another write operation is already in progress.' };
+    }
+    this.stopNameScan();
+    this.writing = true;
     this.emit();
-    this.sendRawSyxPaced(targeted, 35, () => {
-      // Send official Flash Commit command so GR-55 shows "Writing..." and persists across power cycles
-      try {
-        this.output?.send(GR55_FLASH_COMMIT_CMD);
-        this.log('TX', GR55_FLASH_COMMIT_CMD);
-      } catch {
-        // ignore
+
+    const targeted = retargetSyxToUserSlot(syxBuffer, userIndex);
+    try {
+      const sendRes = await this.sendRawSyxPacedAsync(targeted, 30);
+      if (!sendRes.ok) {
+        return sendRes;
       }
-      this.lastLog = `TX: Wrote permanent patch to ${label} (Flash commit)`;
-      this.emit();
-      // Wait 650ms after Flash Commit before re-selecting the slot
-      this.scheduleTimer(() => {
-        if (!this.output) return;
+      if (!this.output) {
+        return { ok: false, error: 'MIDI disconnected before Flash commit.' };
+      }
+      try {
+        this.suppressExternalPcUntil = Date.now() + 2600;
+        this.output.send(GR55_FLASH_COMMIT_CMD);
+        this.log('TX', GR55_FLASH_COMMIT_CMD);
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to send Flash commit command.',
+        };
+      }
+
+      const waitRes = await new Promise<MidiWriteResult>((resolve) => {
+        let settled = false;
+        const finish = (res: MidiWriteResult) => {
+          if (settled) return;
+          settled = true;
+          if (this.activeWriteCancel === cancel) this.activeWriteCancel = null;
+          resolve(res);
+        };
+        const timer = this.scheduleTimer(() => finish({ ok: true }), 1200);
+        const cancel = (reason: string) => {
+          globalThis.clearTimeout(timer);
+          this.pendingTimers.delete(timer);
+          finish({ ok: false, error: reason });
+        };
+        this.activeWriteCancel = cancel;
+      });
+      if (!waitRes.ok) {
+        return waitRes;
+      }
+
+      if (options?.reselect && this.output) {
         try {
           const selectMsg = buildPatchChangeMessage(userIndex);
           this.output.send(selectMsg);
           this.log('TX', selectMsg);
         } catch {
-          // ignore
+          // non-fatal after Flash commit succeeded
         }
-      }, 650);
+      }
+      return { ok: true };
+    } finally {
+      this.writing = false;
+      this.emit();
+    }
+  }
+
+  public writePatchToUserSlot(syxBuffer: Uint8Array, userIndex: number): void {
+    if (!this.output) return;
+    const label = `U${String(Math.floor(userIndex / 3) + 1).padStart(2, '0')}-${(userIndex % 3) + 1}`;
+    this.lastLog = `TX: Writing patch to ${label}…`;
+    this.emit();
+    void this.writePatchToUserSlotAsync(syxBuffer, userIndex, { reselect: true }).then((res) => {
+      this.lastLog = res.ok
+        ? `TX: Wrote permanent patch to ${label} (Flash commit)`
+        : `TX: Write failed for ${label}: ${res.error}`;
+      this.emit();
     });
   }
 
-  public sendRawSyxPaced(syxBuffer: Uint8Array, intervalMs = 35, onComplete?: () => void): void {
-    if (!this.output) return;
+  public sendRawSyxPacedAsync(syxBuffer: Uint8Array, intervalMs = 35): Promise<MidiWriteResult> {
+    if (!this.output) {
+      return Promise.resolve({ ok: false, error: 'No MIDI output connected.' });
+    }
+    this.cancelPendingPacedSends();
+
     const frames: Uint8Array[] = [];
     let i = 0;
     while (i < syxBuffer.length) {
@@ -775,25 +1028,62 @@ export class GR55WebMidi implements MidiTransport {
         i++;
       }
     }
-    let idx = 0;
-    const sendNext = () => {
-      if (!this.output || idx >= frames.length) {
-        onComplete?.();
-        return;
-      }
-      try {
-        this.output.send(frames[idx]);
-      } catch {
-        // ignore
-      }
-      idx++;
-      if (idx < frames.length) {
-        this.scheduleTimer(sendNext, intervalMs);
-      } else {
-        onComplete?.();
-      }
-    };
-    sendNext();
+    if (frames.length === 0) {
+      return Promise.resolve({ ok: false, error: 'No SysEx frames found in buffer.' });
+    }
+
+    return new Promise<MidiWriteResult>((resolve) => {
+      let settled = false;
+      let idx = 0;
+      let nextTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (res: MidiWriteResult) => {
+        if (settled) return;
+        settled = true;
+        if (nextTimer !== null) {
+          globalThis.clearTimeout(nextTimer);
+          this.pendingTimers.delete(nextTimer);
+          nextTimer = null;
+        }
+        if (this.activePacedCancel === cancel) this.activePacedCancel = null;
+        resolve(res);
+      };
+
+      const cancel = (reason: string) => finish({ ok: false, error: reason });
+      this.activePacedCancel = cancel;
+
+      const sendNext = () => {
+        if (settled) return;
+        if (!this.output) {
+          finish({ ok: false, error: 'MIDI disconnected during transfer.' });
+          return;
+        }
+        try {
+          this.output.send(frames[idx]);
+        } catch (err) {
+          finish({
+            ok: false,
+            error: err instanceof Error ? err.message : `Failed sending frame ${idx + 1}/${frames.length}.`,
+          });
+          return;
+        }
+        idx++;
+        if (idx < frames.length) {
+          nextTimer = this.scheduleTimer(sendNext, intervalMs);
+        } else {
+          finish({ ok: true });
+        }
+      };
+
+      sendNext();
+    });
+  }
+
+  public sendRawSyxPaced(syxBuffer: Uint8Array, intervalMs = 35, onComplete?: () => void): void {
+    if (!this.output) return;
+    void this.sendRawSyxPacedAsync(syxBuffer, intervalMs).then((res) => {
+      if (res.ok) onComplete?.();
+    });
   }
 
   public sendParameter(lsb: number, offset: number, value: number): void {
@@ -859,10 +1149,7 @@ export class GR55WebMidi implements MidiTransport {
         i++;
       }
     }
-    this.lastLog = 'TX: Sent full patch buffer (1333B)';
-    for (const listener of this.logListeners) {
-      listener(this.lastLog);
-    }
+    this.recordInfoLog('TX: Sent full patch buffer (1333B)');
   }
 
   private emit(): void {

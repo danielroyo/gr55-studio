@@ -1,5 +1,6 @@
 import React from 'react';
-import { ExternalLink, Guitar, X } from 'lucide-react';
+import { ExternalLink, X } from 'lucide-react';
+import { AppLogo } from './AppLogo';
 
 interface AboutModalProps {
   onClose: () => void;
@@ -17,14 +18,12 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose }) => {
       >
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#283040] bg-[#11151d]">
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center">
-              <Guitar className="w-4 h-4 text-white" />
-            </div>
-            <div>
-              <h3 className="text-xs font-bold uppercase tracking-widest text-white">
-                GR-55 Studio
+            <AppLogo className="w-9 h-9 shrink-0" />
+            <div className="flex flex-col justify-center">
+              <h3 className="text-sm font-extrabold leading-none tracking-tight text-white">
+                GR-55 <span className="text-orange-400 font-semibold tracking-wider uppercase text-[11px]">Studio</span>
               </h3>
-              <div className="text-[10px] text-amber-300 font-semibold">
+              <div className="text-[10px] text-amber-300 font-semibold mt-1 leading-none">
                 v0.3.0 • Alpha Testing
               </div>
             </div>
@@ -82,20 +81,16 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose }) => {
             <div className="flex flex-col gap-1.5">
               {[
                 {
+                  label: 'GR-55 Studio on GitHub',
+                  href: 'https://github.com/danielroyo/gr55-studio',
+                },
+                {
                   label: 'Roland GR-55 Official Support & USB Drivers',
                   href: 'https://www.roland.com/global/products/gr-55/support/',
                 },
                 {
-                  label: 'Node.js Official Downloads (LTS)',
-                  href: 'https://nodejs.org/en/download',
-                },
-                {
                   label: 'V-Guitar Forums (Patches & Community)',
                   href: 'https://www.vguitarforums.com',
-                },
-                {
-                  label: 'Support GR-55FloorBoard (Colin Willcocks / PayPal)',
-                  href: 'https://paypal.me/gumtown?country.x=NZ&locale.x=en_US',
                 },
               ].map((link) => (
                 <a
@@ -114,10 +109,42 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose }) => {
 
           <div className="text-[10px] text-slate-500 leading-relaxed pt-2 border-t border-[#222938]">
             Based on the MIDI/SysEx mapping and reference work of{' '}
-            <strong className="text-slate-300">GR-55FloorBoard</strong> © 2007–2026 Colin Willcocks
+            <a
+              href="https://sourceforge.net/projects/grfloorboard/"
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-slate-300 underline decoration-slate-600 hover:text-cyan-300 hover:decoration-cyan-400 transition"
+            >
+              GR-55FloorBoard
+            </a>{' '}
+            © 2007–2026{' '}
+            <a
+              href="https://sourceforge.net/u/gumtownbassman/profile/"
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-slate-300 underline decoration-slate-600 hover:text-cyan-300 hover:decoration-cyan-400 transition"
+            >
+              Colin Willcocks
+            </a>{' '}
             (<code className="text-slate-400">gumtown</code>) and{' '}
-            <strong className="text-slate-300">GT-8 FxFloorBoard</strong> © 2005–2007 Uco Mesdag.
-            Roland, GR-55, and GK-3 are trademarks of Roland Corporation.
+            <a
+              href="https://sourceforge.net/projects/fxfloorboard/"
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-slate-300 underline decoration-slate-600 hover:text-cyan-300 hover:decoration-cyan-400 transition"
+            >
+              GT-8 FxFloorBoard
+            </a>{' '}
+            © 2005–2007{' '}
+            <a
+              href="https://sourceforge.net/u/ucomesdag/profile/"
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-slate-300 underline decoration-slate-600 hover:text-cyan-300 hover:decoration-cyan-400 transition"
+            >
+              Uco Mesdag
+            </a>
+            . Roland, GR-55, and GK-3 are trademarks of Roland Corporation.
           </div>
         </div>
 

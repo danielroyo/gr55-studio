@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, FolderInput, HardDriveDownload, RefreshCw, Settings } from 'lucide-react';
+import { AlertTriangle, Download, RefreshCw, Settings, Upload } from 'lucide-react';
 import {
   GkSetData,
   SystemMidiState,
@@ -9,6 +9,7 @@ import { SystemSetupAudioPanel } from './system/SystemSetupAudioPanel';
 import { SystemPedalGkPanel } from './system/SystemPedalGkPanel';
 import { SystemMidiPanel } from './system/SystemMidiPanel';
 import { SystemGkSetPanel } from './system/SystemGkSetPanel';
+import { ConfirmModal } from './ConfirmModal';
 
 type SystemTab = 'setup' | 'pedal' | 'midi' | 'gk';
 
@@ -52,6 +53,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
 }) => {
   const [tab, setTab] = useState<SystemTab>('setup');
   const [selectedGkSlot, setSelectedGkSlot] = useState<number>(setup.gkSetSelect);
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
   const syncedGkSlotOnceRef = useRef(false);
   const sysFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -129,38 +131,15 @@ export const SystemView: React.FC<SystemViewProps> = ({
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (file) {
-                if (
-                  !connected ||
-                  window.confirm(
-                    `Restore System & GK Sets from "${file.name}"? This will overwrite global settings on your GR-55.`
-                  )
-                ) {
+                if (!connected) {
                   onRestoreSystemFile(file);
+                } else {
+                  setPendingRestoreFile(file);
                 }
               }
               e.target.value = '';
             }}
           />
-
-          <button
-            type="button"
-            onClick={() => sysFileInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-slate-200 cursor-pointer transition"
-            title="Restore System global settings & GK Sets from a .syx file"
-          >
-            <FolderInput className="w-3 h-3 text-cyan-300" />
-            Restore .syx
-          </button>
-
-          <button
-            type="button"
-            onClick={onBackupSystem}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-orange-300 cursor-pointer transition"
-            title="Export all System global settings & 10 GK Sets to a .syx backup file"
-          >
-            <HardDriveDownload className="w-3 h-3" />
-            Backup .syx
-          </button>
 
           <button
             type="button"
@@ -170,6 +149,26 @@ export const SystemView: React.FC<SystemViewProps> = ({
           >
             <RefreshCw className="w-3 h-3" />
             Sync
+          </button>
+
+          <button
+            type="button"
+            onClick={() => sysFileInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-[#1c222e] hover:bg-[#252d3d] border border-[#323c50] text-slate-200 cursor-pointer transition"
+            title="Import System global settings & GK Sets from a .syx file"
+          >
+            <Download className="w-3.5 h-3.5 text-cyan-300" />
+            Import .syx
+          </button>
+
+          <button
+            type="button"
+            onClick={onBackupSystem}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-orange-300 cursor-pointer transition"
+            title="Export all System global settings & 10 GK Sets to a .syx backup file"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Export .syx
           </button>
         </div>
       </div>
@@ -214,6 +213,21 @@ export const SystemView: React.FC<SystemViewProps> = ({
           />
         )}
       </div>
+
+      {pendingRestoreFile && (
+        <ConfirmModal
+          title="Restore System Settings"
+          message={`Restore System & GK Sets from "${pendingRestoreFile.name}"? This will overwrite global settings on your GR-55.`}
+          confirmLabel="Restore"
+          tone="amber"
+          onConfirm={() => {
+            const file = pendingRestoreFile;
+            setPendingRestoreFile(null);
+            onRestoreSystemFile(file);
+          }}
+          onClose={() => setPendingRestoreFile(null)}
+        />
+      )}
     </div>
   );
 };

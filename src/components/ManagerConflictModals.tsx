@@ -106,31 +106,32 @@ export const SaveToManagerModal: React.FC<SaveToManagerModalProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 border-t border-[#283040] bg-[#11151d]">
+        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-[#283040] bg-[#11151d]">
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-300 bg-[#1c222e] hover:bg-[#252d3d] border border-[#2f394d] cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider text-slate-300 bg-[#1c222e] hover:bg-[#252d3d] border border-[#2f394d] cursor-pointer whitespace-nowrap"
           >
             Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => onConfirm(newNamePreview, 'new')}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 cursor-pointer"
-            title={typedMatch ? `Save as "${newNamePreview}"` : 'Save as new patch in My Library'}
-          >
-            {typedMatch ? `Save as "${newNamePreview}"` : 'Save as New'}
           </button>
           {updateTarget && (
             <button
               type="button"
               onClick={() => onConfirm(trimmed, 'update', updateTarget.id)}
-              className="px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider text-white bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 cursor-pointer"
+              title={`Update "${updateTarget.name}" (${updateTarget.bankLabel})`}
+              className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider text-white bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 cursor-pointer whitespace-nowrap"
             >
-              Update "{updateTarget.name}"
+              Update
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => onConfirm(newNamePreview, 'new')}
+            className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 cursor-pointer whitespace-nowrap"
+            title={typedMatch ? `Save as "${newNamePreview}"` : 'Save as new patch in My Library'}
+          >
+            {updateTarget ? 'Save As' : 'Save As New'}
+          </button>
         </div>
       </div>
     </div>

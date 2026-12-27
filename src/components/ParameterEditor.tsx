@@ -5,6 +5,8 @@ import {
   Footprints,
   Guitar,
   LayoutGrid,
+  Maximize2,
+  Minimize2,
   Music,
   Power,
   Radio,
@@ -28,7 +30,7 @@ import {
   PcmChannelState,
   readSyxByte,
 } from '../core/patchModel';
-import { encodeDelayTime3, ui100ToMidi127, uiPanToMidi127 } from '../core/sysex';
+import { encodeDelayTime3, encodeNibblePair, ui100ToMidi127, uiPanToMidi127 } from '../core/sysex';
 import { RotaryKnob } from './RotaryKnob';
 import { StudioSelect } from './StudioSelect';
 import { DynamicFxEditor } from './DynamicFxEditor';
@@ -66,6 +68,8 @@ interface ParameterEditorProps {
   selectedTab: EditorTabId;
   onUpdatePatch: (updater: (prev: GR55Patch) => GR55Patch, midiMsg?: [number, number, number[]]) => void;
   blockPresets?: BlockPresetController;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
 }
 
 const BLOCK_HEADER: Record<
@@ -125,6 +129,8 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
   selectedTab,
   onUpdatePatch,
   blockPresets,
+  isExpanded = false,
+  onToggleExpand,
 }) => {
   const [pcmPickerChannel, setPcmPickerChannel] = useState<'pcm1' | 'pcm2' | null>(null);
   const [pcmSubTab, setPcmSubTab] = useState<'tone' | 'pitch' | 'tvf' | 'tva' | 'lfo'>('tone');
@@ -440,7 +446,9 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
                   value={ch.portamentoTime}
                   color="#10b981"
                   size={54}
-                  onChange={(v) => updatePcm(channel, { portamentoTime: v }, [lsb, 0x0d, [v]])}
+                  onChange={(v) =>
+                    updatePcm(channel, { portamentoTime: v }, [lsb, 0x0d, encodeNibblePair(v)])
+                  }
                 />
               </div>
             </div>
@@ -606,37 +614,66 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-4 flex flex-wrap items-center justify-start gap-5">
-              <RotaryKnob
-                label="Pitch Shift"
-                value={m.pitchShift}
-                min={-24}
-                max={24}
-                defaultValue={0}
-                color="#f97316"
-                size={54}
-                onChange={(v) =>
-                  onUpdatePatch(
-                    (p) => ({ ...p, modeling: { ...p.modeling, pitchShift: v } }),
-                    [0x10, 0x11, [0x40 + v]]
-                  )
-                }
-              />
-              <RotaryKnob
-                label="Pitch Fine"
-                value={m.pitchFine}
-                min={-50}
-                max={50}
-                defaultValue={0}
-                color="#f59e0b"
-                size={54}
-                onChange={(v) =>
-                  onUpdatePatch(
-                    (p) => ({ ...p, modeling: { ...p.modeling, pitchFine: v } }),
-                    [0x10, 0x12, [0x40 + v]]
-                  )
-                }
-              />
+            <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 space-y-2.5">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-orange-300">
+                String Pitch (1–6)
+              </div>
+              <div className="flex flex-wrap items-center justify-start gap-4">
+                {(m.stringPitchShift ?? [0, 0, 0, 0, 0, 0]).map((sh, idx) => (
+                  <div key={idx} className="flex flex-col items-center gap-1.5 bg-[#0f131b] border border-[#222938] rounded-lg p-2">
+                    <RotaryKnob
+                      label={`Str ${idx + 1}`}
+                      value={sh}
+                      min={-24}
+                      max={24}
+                      defaultValue={0}
+                      displayValue={sh > 0 ? `+${sh}` : `${sh}`}
+                      color="#f97316"
+                      size={54}
+                      onChange={(v) => {
+                        const next = [...(m.stringPitchShift ?? [0, 0, 0, 0, 0, 0])];
+                        next[idx] = v;
+                        onUpdatePatch(
+                          (p) => ({
+                            ...p,
+                            modeling: {
+                              ...p.modeling,
+                              stringPitchShift: next,
+                              pitchShift: idx === 0 ? v : p.modeling.pitchShift,
+                            },
+                          }),
+                          [0x10, 0x11 + idx * 2, [0x18 + v]]
+                        );
+                      }}
+                    />
+                    <RotaryKnob
+                      label="Fine"
+                      value={m.stringPitchFine?.[idx] ?? 0}
+                      min={-50}
+                      max={50}
+                      defaultValue={0}
+                      displayValue={(m.stringPitchFine?.[idx] ?? 0) > 0 ? `+${m.stringPitchFine[idx]}` : `${m.stringPitchFine?.[idx] ?? 0}`}
+                      color="#f59e0b"
+                      size={44}
+                      onChange={(v) => {
+                        const next = [...(m.stringPitchFine ?? [0, 0, 0, 0, 0, 0])];
+                        next[idx] = v;
+                        onUpdatePatch(
+                          (p) => ({
+                            ...p,
+                            modeling: {
+                              ...p.modeling,
+                              stringPitchFine: next,
+                              pitchFine: idx === 0 ? v : p.modeling.pitchFine,
+                            },
+                          }),
+                          [0x10, 0x12 + idx * 2, [0x32 + v]]
+                        );
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
 
             <div className="w-fit max-w-full bg-[#171c26] border border-[#252d3c] rounded-xl p-3 space-y-3">
@@ -690,7 +727,7 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
                         next[idx] = v;
                         onUpdatePatch(
                           (p) => ({ ...p, modeling: { ...p.modeling, twelveStrShift: next } }),
-                          [0x10, 0x1f + idx * 2, [0x40 + v]]
+                          [0x10, 0x1f + idx * 2, [0x18 + v]]
                         );
                       }}
                     />
@@ -708,7 +745,7 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
                         next[idx] = v;
                         onUpdatePatch(
                           (p) => ({ ...p, modeling: { ...p.modeling, twelveStrFine: next } }),
-                          [0x10, 0x20 + idx * 2, [0x40 + v]]
+                          [0x10, 0x20 + idx * 2, [0x32 + v]]
                         );
                       }}
                     />
@@ -928,6 +965,17 @@ export const ParameterEditor: React.FC<ParameterEditorProps> = ({
             >
               <Power className="w-3 h-3" />
               {headerEnabled ? 'ON' : 'OFF'}
+            </button>
+          )}
+
+          {onToggleExpand && (
+            <button
+              type="button"
+              onClick={onToggleExpand}
+              className="p-1.5 rounded-lg bg-[#0d1016] border border-[#283040] text-slate-400 hover:text-cyan-300 hover:border-cyan-500/40 transition cursor-pointer"
+              title={isExpanded ? 'Dock module editor (Esc)' : 'Expand module editor in modal'}
+            >
+              {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
           )}
         </div>

@@ -252,7 +252,7 @@ export function diffPatchBuffers(
       'Portamento',
       `${PORTAMENTO_SW_LABELS[chA.portamentoSw] ?? chA.portamentoSw} (${chA.portamentoTime})`,
       `${PORTAMENTO_SW_LABELS[chB.portamentoSw] ?? chB.portamentoSw} (${chB.portamentoTime})`,
-      [[lsb, 0x0c, 2]]
+      [[lsb, 0x0c, 3]]
     );
     push(block, 'String Levels', chA.stringLevels.join('/'), chB.stringLevels.join('/'), [[lsb, 0x10, 6]]);
     push(block, 'Route', chA.route, chB.route, [[lsb, 0x16]]);
@@ -281,10 +281,20 @@ export function diffPatchBuffers(
   push('Modeling', 'String Levels', a.modeling.stringLevels.join('/'), b.modeling.stringLevels.join('/'), [
     [0x10, 0x0b, 6],
   ]);
-  push('Modeling', 'Pitch Shift', fmtSigned(a.modeling.pitchShift), fmtSigned(b.modeling.pitchShift), [
-    [0x10, 0x11],
-  ]);
-  push('Modeling', 'Pitch Fine', fmtSigned(a.modeling.pitchFine), fmtSigned(b.modeling.pitchFine), [[0x10, 0x12]]);
+  push(
+    'Modeling',
+    'String Pitch Shift',
+    a.modeling.stringPitchShift.map(fmtSigned).join('/'),
+    b.modeling.stringPitchShift.map(fmtSigned).join('/'),
+    [[0x10, 0x11, 12]]
+  );
+  push(
+    'Modeling',
+    'String Pitch Fine',
+    a.modeling.stringPitchFine.map(fmtSigned).join('/'),
+    b.modeling.stringPitchFine.map(fmtSigned).join('/'),
+    [[0x10, 0x11, 12]]
+  );
   push('Modeling', '12-String', onOff(a.modeling.twelveStrEnabled), onOff(b.modeling.twelveStrEnabled), [
     [0x10, 0x1d],
   ]);
